@@ -4,7 +4,6 @@ import android.content.Context
 import android.content.SharedPreferences
 import java.text.SimpleDateFormat
 import java.util.Calendar
-import java.util.Date
 import java.util.Locale
 
 data class DailyStat(
@@ -17,7 +16,7 @@ data class DailyStat(
 
 class PrefsManager(context: Context) {
     private val prefs: SharedPreferences =
-        context.getSharedPreferences("focusguard_prefs_v2", Context.MODE_PRIVATE)
+        context.getSharedPreferences("focusguard_prefs_v3", Context.MODE_PRIVATE)
 
     private fun dateKey(offsetDays: Int = 0): String {
         val cal = Calendar.getInstance()
@@ -44,7 +43,7 @@ class PrefsManager(context: Context) {
         set(value) = prefs.edit().putBoolean("dynamic_island_enabled", value).apply()
 
     var dailyReelLimit: Int
-        get() = prefs.getInt("daily_reel_limit", 20) // 0 = unlimited
+        get() = prefs.getInt("daily_reel_limit", 20)
         set(value) = prefs.edit().putInt("daily_reel_limit", value).apply()
 
     var autoBlockAtLimit: Boolean

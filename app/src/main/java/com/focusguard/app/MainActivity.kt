@@ -1,5 +1,6 @@
 package com.focusguard.app
 
+import android.accessibilityservice.AccessibilityServiceInfo
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -8,6 +9,7 @@ import android.net.Uri
 import android.os.Bundle
 import android.provider.Settings
 import android.text.TextUtils
+import android.view.accessibility.AccessibilityManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.animation.animateColorAsState
@@ -28,12 +30,11 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Apps
 import androidx.compose.material.icons.filled.BarChart
 import androidx.compose.material.icons.filled.Block
-import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Shield
@@ -54,21 +55,25 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.graphics.drawable.toBitmap
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import kotlinx.coroutines.delay
 import java.util.Locale
 
-private val BgObsidian = Color(0xFF090B10)
-private val SurfaceCard = Color(0xFF131722)
-private val SurfaceElevated = Color(0xFF1A2030)
-private val BorderSubtle = Color(0xFF23293A)
+private val BgObsidian = Color(0xFF06080D)
+private val SurfaceCard = Color(0xFF10141F)
+private val SurfaceElevated = Color(0xFF171D2C)
+private val BorderSubtle = Color(0xFF21293B)
 private val TextPrimary = Color(0xFFF8FAFC)
 private val TextSecondary = Color(0xFF94A3B8)
 private val Emerald = Color(0xFF10B981)
+private val CyanGlow = Color(0xFF06B6D4)
 private val Indigo = Color(0xFF6366F1)
 private val Rose = Color(0xFFF43F5E)
 private val Purple = Color(0xFFD946EF)
@@ -114,15 +119,43 @@ class MainActivity : ComponentActivity() {
 }
 
 fun isAccessibilityEnabled(context: Context): Boolean {
-    val expected = ComponentName(context, FocusAccessibilityService::class.java).flattenToString()
+    // 1. Direct live check from running service
+    if (FocusAccessibilityService.isServiceRunning) return true
+
+    // 2. AccessibilityManager API check (works across Samsung/Vivo/Xiaomi/Pixel)
+    try {
+        val am = context.getSystemService(Context.ACCESSIBILITY_SERVICE) as AccessibilityManager
+        val enabledList = am.getEnabledAccessibilityServiceList(AccessibilityServiceInfo.FEEDBACK_ALL_MASK)
+        for (info in enabledList) {
+            val svcInfo = info.resolveInfo?.serviceInfo
+            if (svcInfo != null &&
+                svcInfo.packageName == context.packageName &&
+                svcInfo.name.contains("FocusAccessibilityService")
+            ) {
+                return true
+            }
+        }
+    } catch (_: Exception) {
+    }
+
+    // 3. Settings.Secure fallback checking BOTH full and short ComponentName formats
+    val comp = ComponentName(context, FocusAccessibilityService::class.java)
+    val fullName = comp.flattenToString()
+    val shortName = comp.flattenToShortString()
     val enabledServices = Settings.Secure.getString(
         context.contentResolver,
         Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
     ) ?: return false
+
     val splitter = TextUtils.SimpleStringSplitter(':')
     splitter.setString(enabledServices)
     while (splitter.hasNext()) {
-        if (splitter.next().equals(expected, ignoreCase = true)) {
+        val entry = splitter.next()
+        if (entry.equals(fullName, ignoreCase = true) ||
+            entry.equals(shortName, ignoreCase = true) ||
+            (entry.contains(context.packageName, ignoreCase = true) &&
+                entry.contains("FocusAccessibilityService", ignoreCase = true))
+        ) {
             return true
         }
     }
@@ -156,6 +189,7 @@ fun getInstalledApps(context: Context): List<AppItem> {
 @Composable
 fun FocusGuardApp() {
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val prefs = remember { PrefsManager(context) }
     val previewIsland = remember { DynamicIslandOverlay(context) }
 
@@ -179,24 +213,41 @@ fun FocusGuardApp() {
     var sessionsToday by remember { mutableStateOf(prefs.getCompletedSessionsToday()) }
     var weeklyStats by remember { mutableStateOf(prefs.getLast7DaysStats()) }
 
-    // Timer state
     var selectedPresetMin by remember { mutableStateOf(25) }
     var secondsLeft by remember { mutableStateOf(25 * 60) }
     var timerRunning by remember { mutableStateOf(false) }
 
     val installedApps = remember { getInstalledApps(context) }
 
+    fun refreshAllState() {
+        serviceEnabled = isAccessibilityEnabled(context)
+        overlayEnabled = Settings.canDrawOverlays(context)
+        shortsCount = prefs.getTodayShortsCount()
+        reelsCount = prefs.getTodayReelsCount()
+        blockedAttempts = prefs.getBlockedAttemptsToday()
+        focusMinutesToday = prefs.getTotalFocusMinutesToday()
+        sessionsToday = prefs.getCompletedSessionsToday()
+        weeklyStats = prefs.getLast7DaysStats()
+    }
+
+    // Refresh immediately when returning from Android Settings
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                refreshAllState()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
+
+    // Periodic live refresh
     LaunchedEffect(Unit) {
         while (true) {
-            serviceEnabled = isAccessibilityEnabled(context)
-            overlayEnabled = Settings.canDrawOverlays(context)
-            shortsCount = prefs.getTodayShortsCount()
-            reelsCount = prefs.getTodayReelsCount()
-            blockedAttempts = prefs.getBlockedAttemptsToday()
-            focusMinutesToday = prefs.getTotalFocusMinutesToday()
-            sessionsToday = prefs.getCompletedSessionsToday()
-            weeklyStats = prefs.getLast7DaysStats()
-            delay(1800L)
+            refreshAllState()
+            delay(1500L)
         }
     }
 
@@ -207,8 +258,7 @@ fun FocusGuardApp() {
             if (secondsLeft == 0) {
                 timerRunning = false
                 prefs.addFocusMinutes(selectedPresetMin)
-                focusMinutesToday = prefs.getTotalFocusMinutesToday()
-                sessionsToday = prefs.getCompletedSessionsToday()
+                refreshAllState()
                 if (overlayEnabled && dynamicIslandOn) {
                     previewIsland.showAlert("Focus Complete! +${selectedPresetMin}m", "#10B981", 3200L)
                 }
@@ -220,7 +270,7 @@ fun FocusGuardApp() {
         containerColor = BgObsidian,
         bottomBar = {
             NavigationBar(
-                containerColor = Color(0xFF0D1017),
+                containerColor = Color(0xFF0A0D14),
                 tonalElevation = 0.dp
             ) {
                 NavTab.entries.forEach { tab ->
@@ -238,7 +288,7 @@ fun FocusGuardApp() {
                             Text(
                                 text = tab.label,
                                 fontSize = 11.sp,
-                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal
                             )
                         },
                         colors = NavigationBarItemDefaults.colors(
@@ -246,7 +296,7 @@ fun FocusGuardApp() {
                             selectedTextColor = Emerald,
                             unselectedIconColor = TextSecondary,
                             unselectedTextColor = TextSecondary,
-                            indicatorColor = Color(0xFF152924)
+                            indicatorColor = Color(0xFF102820)
                         )
                     )
                 }
@@ -369,10 +419,7 @@ fun FocusGuardApp() {
                     weeklyStats = weeklyStats,
                     onResetToday = {
                         prefs.resetTodayCounts()
-                        shortsCount = 0
-                        reelsCount = 0
-                        blockedAttempts = 0
-                        weeklyStats = prefs.getLast7DaysStats()
+                        refreshAllState()
                     }
                 )
             }
@@ -418,7 +465,7 @@ fun HomeTab(
         contentPadding = PaddingValues(top = 16.dp, bottom = 24.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        // Header
+        // Premium Header
         item {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -428,43 +475,41 @@ fun HomeTab(
                 Column {
                     Text(
                         text = "FocusGuard",
-                        fontSize = 26.sp,
+                        fontSize = 27.sp,
                         fontWeight = FontWeight.ExtraBold,
-                        color = TextPrimary
+                        color = TextPrimary,
+                        letterSpacing = (-0.5).sp
                     )
                     Text(
-                        text = if (studyMode) "Strict Study Shield is Active" else "Stay sharp. Beat endless scrolling.",
+                        text = if (studyMode) "Strict Study Shield is Active" else "Beat endless scrolling. Stay sharp.",
                         fontSize = 13.sp,
                         color = if (studyMode) Emerald else TextSecondary
                     )
                 }
+                val allGood = serviceEnabled && overlayEnabled
                 Box(
                     modifier = Modifier
                         .clip(RoundedCornerShape(50))
-                        .background(if (serviceEnabled && overlayEnabled) Color(0xFF0D2E22) else Color(0xFF2D161A))
-                        .border(
-                            1.dp,
-                            if (serviceEnabled && overlayEnabled) Emerald else Rose,
-                            RoundedCornerShape(50)
-                        )
+                        .background(if (allGood) Color(0xFF0A2B20) else Color(0xFF2B1217))
+                        .border(1.dp, if (allGood) Emerald else Rose, RoundedCornerShape(50))
                         .padding(horizontal = 12.dp, vertical = 6.dp)
                 ) {
                     Text(
-                        text = if (serviceEnabled && overlayEnabled) "● Active" else "● Setup Needed",
+                        text = if (allGood) "● Protected" else "● Setup Needed",
                         fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = if (serviceEnabled && overlayEnabled) Emerald else Rose
+                        fontWeight = FontWeight.Bold,
+                        color = if (allGood) Emerald else Rose
                     )
                 }
             }
         }
 
-        // Permission Banners (only when needed)
+        // Permission Banners (auto-hide immediately once enabled)
         if (!serviceEnabled) {
             item {
                 PermissionBanner(
                     title = "Enable Accessibility Blocker",
-                    subtitle = "Required to detect Shorts/Reels & block distracting apps",
+                    subtitle = "Tap to turn ON FocusGuard Blocker & Island",
                     icon = Icons.Default.Warning,
                     accent = Rose,
                     onClick = onRequestAccessibility
@@ -475,7 +520,7 @@ fun HomeTab(
             item {
                 PermissionBanner(
                     title = "Enable Dynamic Island Overlay",
-                    subtitle = "Required to show the live Shorts/Reels counter pill on top",
+                    subtitle = "Allow 'Display over other apps' for live counter pill",
                     icon = Icons.Default.Layers,
                     accent = Amber,
                     onClick = onRequestOverlay
@@ -483,10 +528,10 @@ fun HomeTab(
             }
         }
 
-        // Hero Strict Study Mode Card
+        // Hero Strict Study Mode Card with Gradient
         item {
             Card(
-                shape = RoundedCornerShape(20.dp),
+                shape = RoundedCornerShape(22.dp),
                 colors = CardDefaults.cardColors(containerColor = SurfaceCard),
                 border = BorderStroke(1.5.dp, studyCardBorder),
                 modifier = Modifier.fillMaxWidth()
@@ -495,11 +540,11 @@ fun HomeTab(
                     modifier = Modifier
                         .fillMaxWidth()
                         .background(
-                            Brush.horizontalGradient(
+                            Brush.linearGradient(
                                 colors = if (studyMode) {
-                                    listOf(Color(0xFF0F2920), Color(0xFF131722))
+                                    listOf(Color(0xFF0B2E23), Color(0xFF101928))
                                 } else {
-                                    listOf(SurfaceCard, SurfaceElevated)
+                                    listOf(Color(0xFF121826), Color(0xFF0D111C))
                                 }
                             )
                         )
@@ -516,9 +561,16 @@ fun HomeTab(
                         ) {
                             Box(
                                 modifier = Modifier
-                                    .size(46.dp)
-                                    .clip(RoundedCornerShape(14.dp))
-                                    .background(if (studyMode) Emerald.copy(alpha = 0.2f) else SurfaceElevated),
+                                    .size(48.dp)
+                                    .clip(RoundedCornerShape(15.dp))
+                                    .background(
+                                        if (studyMode) Emerald.copy(alpha = 0.22f) else SurfaceElevated
+                                    )
+                                    .border(
+                                        1.dp,
+                                        if (studyMode) Emerald.copy(alpha = 0.5f) else BorderSubtle,
+                                        RoundedCornerShape(15.dp)
+                                    ),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Icon(
@@ -532,12 +584,12 @@ fun HomeTab(
                             Column {
                                 Text(
                                     text = "Strict Study Mode",
-                                    fontSize = 17.sp,
+                                    fontSize = 17.5.sp,
                                     fontWeight = FontWeight.Bold,
                                     color = TextPrimary
                                 )
                                 Text(
-                                    text = if (studyMode) "Blocking selected apps + Shorts/Reels" else "Tap to lock distracting apps now",
+                                    text = if (studyMode) "Blocking selected apps & Shorts/Reels" else "Lock all distracting apps with 1 tap",
                                     fontSize = 12.sp,
                                     color = TextSecondary
                                 )
@@ -556,7 +608,7 @@ fun HomeTab(
             }
         }
 
-        // Today's Quick Stats Grid
+        // 4-Tile Live Stats Row
         item {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -569,10 +621,10 @@ fun HomeTab(
             }
         }
 
-        // Dynamic Island Preview & Control Card
+        // Dynamic Island Control & Live Preview Card
         item {
             Card(
-                shape = RoundedCornerShape(18.dp),
+                shape = RoundedCornerShape(20.dp),
                 colors = CardDefaults.cardColors(containerColor = SurfaceCard),
                 border = BorderStroke(1.dp, BorderSubtle),
                 modifier = Modifier.fillMaxWidth()
@@ -591,7 +643,7 @@ fun HomeTab(
                                 color = TextPrimary
                             )
                             Text(
-                                text = "Live floating pill when scrolling Shorts/Reels",
+                                text = "Shows live Shorts/Reels watched on top",
                                 fontSize = 12.sp,
                                 color = TextSecondary
                             )
@@ -604,12 +656,12 @@ fun HomeTab(
 
                     Spacer(modifier = Modifier.height(14.dp))
 
-                    // Mock Dynamic Island visual preview inside card
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(Color(0xFF0A0D14))
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(Color(0xFF070A10))
+                            .border(1.dp, Color(0xFF1A2234), RoundedCornerShape(16.dp))
                             .padding(vertical = 12.dp, horizontal = 12.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
@@ -618,7 +670,7 @@ fun HomeTab(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(50))
                                 .background(Color.Black)
-                                .border(1.dp, Color(0xFF2D3748), RoundedCornerShape(50))
+                                .border(1.dp, Color(0xFF2B3548), RoundedCornerShape(50))
                                 .padding(horizontal = 12.dp, vertical = 7.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
@@ -630,8 +682,8 @@ fun HomeTab(
                             )
                             Spacer(modifier = Modifier.width(8.dp))
                             Text(
-                                text = "Reels Watched",
-                                fontSize = 11.5.sp,
+                                text = "Reels",
+                                fontSize = 12.sp,
                                 fontWeight = FontWeight.Bold,
                                 color = Color.White
                             )
@@ -639,11 +691,11 @@ fun HomeTab(
                             Box(
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(50))
-                                    .background(Color(0xFF1E293B))
-                                    .padding(horizontal = 7.dp, vertical = 2.dp)
+                                    .background(Color(0xFF182235))
+                                    .padding(horizontal = 8.dp, vertical = 2.dp)
                             ) {
                                 Text(
-                                    text = if (dailyLimit > 0) "$totalWatched/$dailyLimit" else "$totalWatched today",
+                                    text = if (dailyLimit > 0) "$totalWatched/$dailyLimit" else "$totalWatched watched",
                                     fontSize = 11.sp,
                                     fontWeight = FontWeight.Bold,
                                     color = Emerald
@@ -652,17 +704,17 @@ fun HomeTab(
                         }
 
                         TextButton(onClick = onTestIsland) {
-                            Text("Test Pill", color = Indigo, fontWeight = FontWeight.SemiBold)
+                            Text("Test Pill", color = CyanGlow, fontWeight = FontWeight.Bold)
                         }
                     }
                 }
             }
         }
 
-        // Shorts & Reels Blocker + Daily Limit Card
+        // Shorts & Reels Blocker + Daily Quota Card
         item {
             Card(
-                shape = RoundedCornerShape(18.dp),
+                shape = RoundedCornerShape(20.dp),
                 colors = CardDefaults.cardColors(containerColor = SurfaceCard),
                 border = BorderStroke(1.dp, BorderSubtle),
                 modifier = Modifier.fillMaxWidth()
@@ -681,7 +733,7 @@ fun HomeTab(
                             Spacer(modifier = Modifier.width(10.dp))
                             Column {
                                 Text("Always Block Shorts & Reels", fontWeight = FontWeight.SemiBold, color = TextPrimary)
-                                Text("Turn OFF to count with Dynamic Island", fontSize = 12.sp, color = TextSecondary)
+                                Text("Keep OFF to count with Dynamic Island", fontSize = 12.sp, color = TextSecondary)
                             }
                         }
                         Switch(checked = blockShortsReels, onCheckedChange = onToggleBlockShorts)
@@ -695,7 +747,7 @@ fun HomeTab(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = "Daily Shorts/Reels Limit",
+                            text = "Daily Shorts/Reels Quota",
                             fontWeight = FontWeight.SemiBold,
                             color = TextPrimary,
                             fontSize = 14.sp
@@ -714,7 +766,7 @@ fun HomeTab(
                             progress = { animatedProgress },
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(7.dp)
+                                .height(8.dp)
                                 .clip(RoundedCornerShape(50)),
                             color = when {
                                 animatedProgress >= 1f -> Rose
@@ -744,8 +796,8 @@ fun HomeTab(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text("Auto-Block when Limit Reached", fontSize = 13.sp, fontWeight = FontWeight.Medium, color = TextPrimary)
-                            Text("Automatically exits Reels/Shorts after daily quota", fontSize = 11.5.sp, color = TextSecondary)
+                            Text("Auto-Block at Daily Quota", fontSize = 13.5.sp, fontWeight = FontWeight.Medium, color = TextPrimary)
+                            Text("Auto-exits Reels/Shorts once limit is hit", fontSize = 11.5.sp, color = TextSecondary)
                         }
                         Switch(checked = autoBlockAtLimit, onCheckedChange = onToggleAutoBlockLimit)
                     }
@@ -795,13 +847,12 @@ fun FocusTab(
             )
         }
 
-        // Circular Ring Timer
         Box(
             contentAlignment = Alignment.Center,
-            modifier = Modifier.size(250.dp)
+            modifier = Modifier.size(255.dp)
         ) {
             Canvas(modifier = Modifier.fillMaxSize()) {
-                val stroke = 14.dp.toPx()
+                val stroke = 15.dp.toPx()
                 val arcSize = Size(size.width - stroke, size.height - stroke)
                 val topLeft = Offset(stroke / 2f, stroke / 2f)
 
@@ -816,7 +867,7 @@ fun FocusTab(
                 )
 
                 drawArc(
-                    brush = Brush.sweepGradient(listOf(Emerald, Indigo, Emerald)),
+                    brush = Brush.sweepGradient(listOf(Emerald, CyanGlow, Indigo, Emerald)),
                     startAngle = -90f,
                     sweepAngle = animatedSweep,
                     useCenter = false,
@@ -829,21 +880,20 @@ fun FocusTab(
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 Text(
                     text = String.format(Locale.getDefault(), "%02d:%02d", mins, secs),
-                    fontSize = 48.sp,
+                    fontSize = 50.sp,
                     fontWeight = FontWeight.ExtraBold,
                     color = TextPrimary
                 )
                 Text(
                     text = if (timerRunning) "STAY FOCUSED" else "READY TO STUDY",
                     fontSize = 12.sp,
-                    fontWeight = FontWeight.SemiBold,
+                    fontWeight = FontWeight.Bold,
                     color = if (timerRunning) Emerald else TextSecondary,
-                    letterSpacing = 1.5.sp
+                    letterSpacing = 1.6.sp
                 )
             }
         }
 
-        // Preset Buttons
         Row(
             horizontalArrangement = Arrangement.spacedBy(10.dp),
             verticalAlignment = Alignment.CenterVertically
@@ -852,9 +902,9 @@ fun FocusTab(
                 val isSelected = selectedPresetMin == preset
                 Box(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(12.dp))
+                        .clip(RoundedCornerShape(14.dp))
                         .background(if (isSelected) Emerald.copy(alpha = 0.2f) else SurfaceCard)
-                        .border(1.dp, if (isSelected) Emerald else BorderSubtle, RoundedCornerShape(12.dp))
+                        .border(1.dp, if (isSelected) Emerald else BorderSubtle, RoundedCornerShape(14.dp))
                         .clickable { onSelectPreset(preset) }
                         .padding(horizontal = 16.dp, vertical = 10.dp)
                 ) {
@@ -868,7 +918,6 @@ fun FocusTab(
             }
         }
 
-        // Action Controls
         Row(
             horizontalArrangement = Arrangement.spacedBy(14.dp),
             verticalAlignment = Alignment.CenterVertically
@@ -879,7 +928,7 @@ fun FocusTab(
                 colors = ButtonDefaults.buttonColors(containerColor = if (timerRunning) Amber else Emerald),
                 modifier = Modifier
                     .height(54.dp)
-                    .width(160.dp)
+                    .width(166.dp)
             ) {
                 Icon(
                     imageVector = if (timerRunning) Icons.Default.Pause else Icons.Default.PlayArrow,
@@ -905,9 +954,8 @@ fun FocusTab(
             }
         }
 
-        // Auto Study Mode card
         Card(
-            shape = RoundedCornerShape(16.dp),
+            shape = RoundedCornerShape(18.dp),
             colors = CardDefaults.cardColors(containerColor = SurfaceCard),
             border = BorderStroke(1.dp, BorderSubtle),
             modifier = Modifier.fillMaxWidth()
@@ -1007,9 +1055,9 @@ fun AppsTab(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(if (isBlocked) Color(0xFF1A1624) else SurfaceCard)
-                        .border(1.dp, if (isBlocked) Rose.copy(alpha = 0.5f) else BorderSubtle, RoundedCornerShape(14.dp))
+                        .clip(RoundedCornerShape(15.dp))
+                        .background(if (isBlocked) Color(0xFF1A1422) else SurfaceCard)
+                        .border(1.dp, if (isBlocked) Rose.copy(alpha = 0.5f) else BorderSubtle, RoundedCornerShape(15.dp))
                         .clickable { onToggleApp(app.packageName) }
                         .padding(horizontal = 12.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically
@@ -1019,14 +1067,14 @@ fun AppsTab(
                             bitmap = app.icon,
                             contentDescription = app.label,
                             modifier = Modifier
-                                .size(38.dp)
-                                .clip(RoundedCornerShape(10.dp))
+                                .size(40.dp)
+                                .clip(RoundedCornerShape(11.dp))
                         )
                     } else {
                         Box(
                             modifier = Modifier
-                                .size(38.dp)
-                                .clip(RoundedCornerShape(10.dp))
+                                .size(40.dp)
+                                .clip(RoundedCornerShape(11.dp))
                                 .background(SurfaceElevated),
                             contentAlignment = Alignment.Center
                         ) {
@@ -1124,11 +1172,10 @@ fun StatsTab(
             }
         }
 
-        // Weekly Bar Chart Card
         item {
             val maxTotal = (weeklyStats.maxOfOrNull { it.shorts + it.reels } ?: 1).coerceAtLeast(5)
             Card(
-                shape = RoundedCornerShape(18.dp),
+                shape = RoundedCornerShape(20.dp),
                 colors = CardDefaults.cardColors(containerColor = SurfaceCard),
                 border = BorderStroke(1.dp, BorderSubtle),
                 modifier = Modifier.fillMaxWidth()
@@ -1150,13 +1197,13 @@ fun StatsTab(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(150.dp),
+                            .height(155.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.Bottom
                     ) {
                         weeklyStats.forEach { day ->
                             val total = day.shorts + day.reels
-                            val barHeightFraction = (total.toFloat() / maxTotal.toFloat()).coerceIn(0.04f, 1f)
+                            val barHeightFraction = (total.toFloat() / maxTotal.toFloat()).coerceIn(0.05f, 1f)
                             val shortsFraction = if (total > 0) day.shorts.toFloat() / total.toFloat() else 0.5f
 
                             Column(
@@ -1174,8 +1221,8 @@ fun StatsTab(
                                 Column(
                                     modifier = Modifier
                                         .width(20.dp)
-                                        .height((105f * barHeightFraction).dp)
-                                        .clip(RoundedCornerShape(topStart = 6.dp, topEnd = 6.dp))
+                                        .height((108f * barHeightFraction).dp)
+                                        .clip(RoundedCornerShape(topStart = 7.dp, topEnd = 7.dp))
                                 ) {
                                     if (total == 0) {
                                         Box(
@@ -1216,10 +1263,9 @@ fun StatsTab(
             }
         }
 
-        // Breakdown Cards
         item {
             Card(
-                shape = RoundedCornerShape(18.dp),
+                shape = RoundedCornerShape(20.dp),
                 colors = CardDefaults.cardColors(containerColor = SurfaceCard),
                 border = BorderStroke(1.dp, BorderSubtle),
                 modifier = Modifier.fillMaxWidth()
@@ -1270,16 +1316,16 @@ fun PermissionBanner(
 @Composable
 fun MiniStatCard(label: String, value: String, accent: Color, modifier: Modifier = Modifier) {
     Card(
-        shape = RoundedCornerShape(14.dp),
+        shape = RoundedCornerShape(16.dp),
         colors = CardDefaults.cardColors(containerColor = SurfaceCard),
         border = BorderStroke(1.dp, BorderSubtle),
         modifier = modifier
     ) {
         Column(
-            modifier = Modifier.padding(vertical = 12.dp, horizontal = 6.dp),
+            modifier = Modifier.padding(vertical = 13.dp, horizontal = 6.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            Text(value, fontSize = 19.sp, fontWeight = FontWeight.ExtraBold, color = accent)
+            Text(value, fontSize = 20.sp, fontWeight = FontWeight.ExtraBold, color = accent)
             Spacer(modifier = Modifier.height(2.dp))
             Text(label, fontSize = 11.sp, color = TextSecondary)
         }

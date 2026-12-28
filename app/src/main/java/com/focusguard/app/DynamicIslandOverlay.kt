@@ -27,6 +27,7 @@ class DynamicIslandOverlay(private val context: Context) {
     private var titleText: TextView? = null
     private var badgeText: TextView? = null
     private var isShowing = false
+    private var isHiding = false
 
     private val autoHideRunnable = Runnable {
         hide()
@@ -51,35 +52,37 @@ class DynamicIslandOverlay(private val context: Context) {
 
         mainHandler.post {
             mainHandler.removeCallbacks(autoHideRunnable)
+            isHiding = false
             ensurePillCreated()
+            rootPill?.animate()?.cancel()
 
             val ratio = if (dailyLimit > 0) totalCount.toFloat() / dailyLimit.toFloat() else 0f
             val borderColor = when {
                 dailyLimit > 0 && totalCount >= dailyLimit -> Color.parseColor("#EF4444")
                 dailyLimit > 0 && ratio >= 0.7f -> Color.parseColor("#F59E0B")
-                else -> Color.parseColor("#2A3245")
+                else -> Color.parseColor("#2B3548")
             }
 
             val badgeBgColor = when {
-                dailyLimit > 0 && totalCount >= dailyLimit -> Color.parseColor("#3B1219")
-                dailyLimit > 0 && ratio >= 0.7f -> Color.parseColor("#38280D")
-                else -> Color.parseColor("#182032")
+                dailyLimit > 0 && totalCount >= dailyLimit -> Color.parseColor("#45101A")
+                dailyLimit > 0 && ratio >= 0.7f -> Color.parseColor("#3E2B0A")
+                else -> Color.parseColor("#182235")
             }
 
             val badgeTextColor = when {
                 dailyLimit > 0 && totalCount >= dailyLimit -> Color.parseColor("#FCA5A5")
                 dailyLimit > 0 && ratio >= 0.7f -> Color.parseColor("#FCD34D")
-                else -> Color.parseColor("#E2E8F0")
+                else -> Color.parseColor("#34D399")
             }
 
             updatePillBackground(borderColor)
             updateDotColor(Color.parseColor(accentColorHex))
 
-            titleText?.text = "$platform Watched"
+            titleText?.text = "$platform"
             badgeText?.text = if (dailyLimit > 0) {
-                "$platformCount  •  $totalCount/$dailyLimit"
+                "$platformCount watched  •  $totalCount/$dailyLimit"
             } else {
-                "$platformCount today"
+                "$platformCount watched"
             }
             badgeText?.setTextColor(badgeTextColor)
             updateBadgeBackground(badgeBgColor)
@@ -88,12 +91,14 @@ class DynamicIslandOverlay(private val context: Context) {
         }
     }
 
-    fun showAlert(message: String, accentColorHex: String = "#EF4444", durationMs: Long = 2600L) {
+    fun showAlert(message: String, accentColorHex: String = "#F43F5E", durationMs: Long = 2600L) {
         if (!Settings.canDrawOverlays(context)) return
 
         mainHandler.post {
             mainHandler.removeCallbacks(autoHideRunnable)
+            isHiding = false
             ensurePillCreated()
+            rootPill?.animate()?.cancel()
 
             val accent = Color.parseColor(accentColorHex)
             updatePillBackground(accent)
@@ -113,21 +118,26 @@ class DynamicIslandOverlay(private val context: Context) {
         mainHandler.post {
             mainHandler.removeCallbacks(autoHideRunnable)
             val pill = rootPill ?: return@post
-            if (!isShowing) return@post
+            if (!isShowing || isHiding) return@post
 
+            isHiding = true
+            pill.animate().cancel()
             pill.animate()
                 .alpha(0f)
-                .scaleX(0.82f)
-                .scaleY(0.82f)
-                .setDuration(180L)
+                .scaleX(0.84f)
+                .scaleY(0.84f)
+                .setDuration(170L)
                 .withEndAction {
-                    try {
-                        if (isShowing) {
-                            windowManager.removeView(pill)
+                    if (isHiding) {
+                        try {
+                            if (isShowing) {
+                                windowManager.removeView(pill)
+                                isShowing = false
+                            }
+                        } catch (_: Exception) {
                             isShowing = false
                         }
-                    } catch (_: Exception) {
-                        isShowing = false
+                        isHiding = false
                     }
                 }
                 .start()
@@ -141,7 +151,7 @@ class DynamicIslandOverlay(private val context: Context) {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(14), dp(8), dp(12), dp(8))
-            elevation = dp(12).toFloat()
+            elevation = dp(14).toFloat()
             setOnClickListener {
                 try {
                     val intent = Intent(context, MainActivity::class.java).apply {
@@ -194,7 +204,7 @@ class DynamicIslandOverlay(private val context: Context) {
         val bg = GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
             cornerRadius = dp(50).toFloat()
-            setColor(Color.parseColor("#F205070B"))
+            setColor(Color.parseColor("#F505070B"))
             setStroke(dp(1), strokeColor)
         }
         rootPill?.background = bg
@@ -219,6 +229,7 @@ class DynamicIslandOverlay(private val context: Context) {
 
     private fun attachOrPulse() {
         val pill = rootPill ?: return
+        pill.alpha = 1f
         if (!isShowing) {
             val params = WindowManager.LayoutParams(
                 WindowManager.LayoutParams.WRAP_CONTENT,
@@ -242,23 +253,24 @@ class DynamicIslandOverlay(private val context: Context) {
                     .alpha(1f)
                     .scaleX(1f)
                     .scaleY(1f)
-                    .setDuration(260L)
+                    .setDuration(240L)
                     .setInterpolator(OvershootInterpolator(1.2f))
                     .start()
             } catch (_: Exception) {
                 isShowing = false
             }
         } else {
-            // Subtle Dynamic Island bounce on count increment
+            pill.scaleX = 1f
+            pill.scaleY = 1f
             pill.animate()
-                .scaleX(1.06f)
-                .scaleY(1.06f)
-                .setDuration(110L)
+                .scaleX(1.07f)
+                .scaleY(1.07f)
+                .setDuration(100L)
                 .withEndAction {
                     pill.animate()
                         .scaleX(1f)
                         .scaleY(1f)
-                        .setDuration(140L)
+                        .setDuration(130L)
                         .start()
                 }
                 .start()
