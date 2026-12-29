@@ -1,6 +1,6 @@
 <resources>
     <style name="Theme.FocusGuard" parent="android:Theme.Material.NoActionBar">
-        <item name="android:statusBarColor">#05070B</item>
-        <item name="android:navigationBarColor">#090C13</item>
+        <item name="android:statusBarColor">#05060A</item>
+        <item name="android:navigationBarColor">#080A10</item>
     </style>
 </resources>

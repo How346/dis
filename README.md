@@ -1,9 +1,14 @@
-# FocusGuard v4 (Polished UI/UX + Zero-Mismatch Study Blocker)
+# FocusGuard v5 (Precision Counter + Fluid Dynamic Island + Luxury Dark UI)
 
-## Improvements in v4
-- **Zero-Mismatch App Blocker Count**: Automatically syncs default and saved blocked apps with actually installed apps on the device so the Blocked count always matches the list.
-- **Background-Accurate Focus Timer**: Uses persisted wall-clock end time (`timerEndTimeMs`) so minimizing the app or locking the screen never pauses or drifts your study timer.
-- **Protection Mode Presets**: One-tap switching between `Track Only`, `Limit Guard`, and `Strict Study` so toggles never conflict.
-- **Smarter Shorts/Reels Detection**: Filters out YouTube Home feed Shorts shelves and Instagram Home feed posts, ignoring `com.android.systemui` events so the Dynamic Island never flickers.
-- **Auto-Hiding Test Pill**: `Test (3s)` previews the Dynamic Island overlay and cleanly dismisses itself after 3.5 seconds.
-- **Interactive 7-Day Stats & Focus Score**: Tap any bar in the 7-day chart to inspect that day's exact Shorts, Reels, Blocked, and Focus stats.
+## Key Upgrades in v5
+1. **Accurate 1-to-1 Shorts & Reels Counting**:
+   - Filters out off-screen preloaded ViewPager2/RecyclerView nodes using `isVisibleToUser` and `getBoundsInScreen` so preloaded next/previous videos never scramble counts.
+   - Detects open Comments/Share bottom sheets so scrolling comments never increments the Reel/Short counter and closing comments never double-counts the current video.
+   - Uses a 280ms post-swipe settle debounce + visible video fingerprint LRU cache + spatial right-edge action-bar verification so each watched video counts cleanly once.
+2. **Smooth, Glitch-Free Interactive Dynamic Island**:
+   - Uses hardware-accelerated fluid spring/ease-out interpolation, tabular numerals (`tnum`), glowing status dot, and an animated circular quota ring right inside the pill.
+   - **Tap to Expand**: Smoothly reveals quick **Exit Feed** and **Dashboard** buttons right on the Dynamic Island.
+   - **Notch / Punch-Hole Safe**: Supports `LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES` plus a **Top Position Slider (0–56dp)** on Home to align perfectly on any phone.
+   - Eliminates WindowManager attach/detach race glitches using `isAttachedToWindow`.
+3. **Flagship UI/UX Polish**:
+   - Ambient state-reactive top gradient, circular Focus Score gauge, floating pill bottom navigation bar, one-tap Social Pack blocker, and 7-day analytics with estimated time saved.

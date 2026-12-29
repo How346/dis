@@ -30,6 +30,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Apps
 import androidx.compose.material.icons.filled.BarChart
 import androidx.compose.material.icons.filled.Block
+import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Layers
@@ -40,6 +41,7 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Timer
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -57,6 +59,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -65,20 +68,32 @@ import androidx.core.graphics.drawable.toBitmap
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import kotlinx.coroutines.delay
+import java.util.Calendar
 import java.util.Locale
 
-private val BgObsidian = Color(0xFF05070B)
-private val SurfaceCard = Color(0xFF0E131F)
-private val SurfaceElevated = Color(0xFF161D2D)
-private val BorderSubtle = Color(0xFF202A3E)
+private val BgDeep = Color(0xFF05060A)
+private val SurfaceGlass = Color(0xFF0E121C)
+private val SurfaceElevated = Color(0xFF161C2B)
+private val BorderHairline = Color(0xFF1F273A)
 private val TextPrimary = Color(0xFFF8FAFC)
 private val TextSecondary = Color(0xFF94A3B8)
+private val TextMuted = Color(0xFF64748B)
 private val Emerald = Color(0xFF10B981)
-private val CyanGlow = Color(0xFF06B6D4)
+private val Cyan = Color(0xFF06B6D4)
 private val Indigo = Color(0xFF6366F1)
 private val Rose = Color(0xFFF43F5E)
-private val Purple = Color(0xFFD946EF)
+private val Magenta = Color(0xFFD946EF)
 private val Amber = Color(0xFFF59E0B)
+
+private val SocialPackages = setOf(
+    "com.instagram.android",
+    "com.google.android.youtube",
+    "com.snapchat.android",
+    "com.facebook.katana",
+    "com.twitter.android",
+    "com.reddit.frontpage",
+    "com.zhiliaoapp.musically"
+)
 
 data class AppItem(
     val packageName: String,
@@ -93,10 +108,10 @@ enum class NavTab(val label: String, val icon: ImageVector) {
     STATS("Stats", Icons.Default.BarChart)
 }
 
-enum class ProtectionPreset(val label: String, val subtitle: String) {
-    TRACK("Track Only", "Count Shorts & Reels with Island"),
-    LIMIT("Limit Guard", "Count & auto-block at daily quota"),
-    STRICT("Strict Study", "Block selected apps & all Shorts/Reels")
+enum class ProtectionPreset(val label: String, val desc: String) {
+    TRACK("Track", "Counts Shorts & Reels live via Dynamic Island"),
+    LIMIT("Limit", "Counts live & auto-blocks once daily quota is hit"),
+    STRICT("Strict", "Locks all selected apps + blocks all Shorts/Reels")
 }
 
 class MainActivity : ComponentActivity() {
@@ -107,21 +122,31 @@ class MainActivity : ComponentActivity() {
                 colorScheme = darkColorScheme(
                     primary = Emerald,
                     secondary = Indigo,
-                    background = BgObsidian,
-                    surface = SurfaceCard,
-                    onPrimary = Color(0xFF052E16),
+                    background = BgDeep,
+                    surface = SurfaceGlass,
+                    onPrimary = Color(0xFF042616),
                     onBackground = TextPrimary,
                     onSurface = TextPrimary
                 )
             ) {
                 Surface(
                     modifier = Modifier.fillMaxSize(),
-                    color = BgObsidian
+                    color = BgDeep
                 ) {
                     FocusGuardApp()
                 }
             }
         }
+    }
+}
+
+fun greetingText(): String {
+    val hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
+    return when (hour) {
+        in 5..11 -> "Good Morning"
+        in 12..16 -> "Good Afternoon"
+        in 17..21 -> "Good Evening"
+        else -> "Late Night Focus"
     }
 }
 
@@ -177,7 +202,7 @@ fun getInstalledApps(context: Context): List<AppItem> {
         }
         .map { app ->
             val iconBitmap = try {
-                pm.getApplicationIcon(app).toBitmap(width = 76, height = 76).asImageBitmap()
+                pm.getApplicationIcon(app).toBitmap(width = 80, height = 80).asImageBitmap()
             } catch (_: Exception) {
                 null
             }
@@ -211,6 +236,7 @@ fun FocusGuardApp() {
     var studyMode by remember { mutableStateOf(prefs.isStudyModeActive) }
     var blockShortsReels by remember { mutableStateOf(prefs.blockShortsReels) }
     var dynamicIslandOn by remember { mutableStateOf(prefs.dynamicIslandEnabled) }
+    var islandOffsetDp by remember { mutableStateOf(prefs.islandTopOffsetDp) }
     var dailyLimit by remember { mutableStateOf(prefs.dailyReelLimit) }
     var autoBlockAtLimit by remember { mutableStateOf(prefs.autoBlockAtLimit) }
     var autoStudyOnTimer by remember { mutableStateOf(prefs.autoStudyOnTimer) }
@@ -224,7 +250,6 @@ fun FocusGuardApp() {
     var focusScore by remember { mutableStateOf(prefs.calculateFocusScore()) }
     var weeklyStats by remember { mutableStateOf(prefs.getLast7DaysStats()) }
 
-    // Wall-clock synced Focus Timer
     var selectedPresetMin by remember { mutableStateOf(prefs.timerPresetMinutes) }
     var timerRunning by remember { mutableStateOf(prefs.timerRunning) }
     var secondsLeft by remember {
@@ -248,7 +273,6 @@ fun FocusGuardApp() {
         focusScore = prefs.calculateFocusScore()
         weeklyStats = prefs.getLast7DaysStats()
 
-        // Sync wall-clock timer on resume
         if (prefs.timerRunning) {
             val remaining = ((prefs.timerEndTimeMs - System.currentTimeMillis()) / 1000L).toInt()
             if (remaining <= 0) {
@@ -274,9 +298,7 @@ fun FocusGuardApp() {
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose {
-            lifecycleOwner.lifecycle.removeObserver(observer)
-        }
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
     LaunchedEffect(Unit) {
@@ -286,7 +308,6 @@ fun FocusGuardApp() {
         }
     }
 
-    // Accurate 1-second timer tick using wall-clock end time
     LaunchedEffect(timerRunning) {
         while (timerRunning) {
             val remaining = ((prefs.timerEndTimeMs - System.currentTimeMillis()) / 1000L).toInt()
@@ -309,42 +330,72 @@ fun FocusGuardApp() {
     }
 
     val activePreset = when {
-        studyMode -> ProtectionPreset.STRICT
-        !blockShortsReels && dailyLimit > 0 && autoBlockAtLimit -> ProtectionPreset.LIMIT
-        !blockShortsReels -> ProtectionPreset.TRACK
-        else -> ProtectionPreset.STRICT
+        studyMode || blockShortsReels -> ProtectionPreset.STRICT
+        dailyLimit > 0 && autoBlockAtLimit -> ProtectionPreset.LIMIT
+        else -> ProtectionPreset.TRACK
     }
 
+    val ambientColor by animateColorAsState(
+        targetValue = when {
+            studyMode -> Emerald.copy(alpha = 0.14f)
+            dailyLimit > 0 && (shortsCount + reelsCount) >= dailyLimit -> Rose.copy(alpha = 0.14f)
+            else -> Indigo.copy(alpha = 0.12f)
+        },
+        animationSpec = tween(500),
+        label = "ambient"
+    )
+
     Scaffold(
-        containerColor = BgObsidian,
+        containerColor = BgDeep,
         bottomBar = {
-            NavigationBar(
-                containerColor = Color(0xFF090C13),
-                tonalElevation = 0.dp
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(Color(0xFF07090F))
+                    .padding(horizontal = 16.dp, vertical = 10.dp)
             ) {
-                NavTab.entries.forEach { tab ->
-                    val selected = currentTab == tab
-                    NavigationBarItem(
-                        selected = selected,
-                        onClick = { currentTab = tab },
-                        icon = {
-                            Icon(imageVector = tab.icon, contentDescription = tab.label)
-                        },
-                        label = {
-                            Text(
-                                text = tab.label,
-                                fontSize = 11.sp,
-                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal
-                            )
-                        },
-                        colors = NavigationBarItemDefaults.colors(
-                            selectedIconColor = Emerald,
-                            selectedTextColor = Emerald,
-                            unselectedIconColor = TextSecondary,
-                            unselectedTextColor = TextSecondary,
-                            indicatorColor = Color(0xFF0E2920)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(22.dp))
+                        .background(SurfaceGlass)
+                        .border(1.dp, BorderHairline, RoundedCornerShape(22.dp))
+                        .padding(horizontal = 6.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.SpaceEvenly,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    NavTab.entries.forEach { tab ->
+                        val selected = currentTab == tab
+                        val itemBg by animateColorAsState(
+                            targetValue = if (selected) Emerald.copy(alpha = 0.16f) else Color.Transparent,
+                            animationSpec = tween(220),
+                            label = "navBg"
                         )
-                    )
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(itemBg)
+                                .clickable { currentTab = tab }
+                                .padding(horizontal = if (selected) 16.dp else 12.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = tab.icon,
+                                contentDescription = tab.label,
+                                tint = if (selected) Emerald else TextMuted,
+                                modifier = Modifier.size(21.dp)
+                            )
+                            if (selected) {
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = tab.label,
+                                    color = Emerald,
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -352,6 +403,11 @@ fun FocusGuardApp() {
         Box(
             modifier = Modifier
                 .fillMaxSize()
+                .background(
+                    Brush.verticalGradient(
+                        colors = listOf(ambientColor, BgDeep, BgDeep)
+                    )
+                )
                 .padding(innerPadding)
         ) {
             when (currentTab) {
@@ -362,6 +418,7 @@ fun FocusGuardApp() {
                     studyMode = studyMode,
                     blockShortsReels = blockShortsReels,
                     dynamicIslandOn = dynamicIslandOn,
+                    islandOffsetDp = islandOffsetDp,
                     dailyLimit = dailyLimit,
                     autoBlockAtLimit = autoBlockAtLimit,
                     shortsCount = shortsCount,
@@ -419,6 +476,10 @@ fun FocusGuardApp() {
                         dynamicIslandOn = it
                         prefs.dynamicIslandEnabled = it
                     },
+                    onChangeIslandOffset = { offset ->
+                        islandOffsetDp = offset
+                        prefs.islandTopOffsetDp = offset
+                    },
                     onChangeDailyLimit = {
                         dailyLimit = it
                         prefs.dailyReelLimit = it
@@ -432,11 +493,12 @@ fun FocusGuardApp() {
                         if (overlayEnabled) {
                             previewIsland.showCounter(
                                 platform = "Reels",
-                                platformCount = maxOf(reelsCount, 1),
-                                totalCount = maxOf(shortsCount + reelsCount, 1),
+                                platformCount = maxOf(reelsCount, 3),
+                                totalCount = maxOf(shortsCount + reelsCount, 5),
                                 dailyLimit = dailyLimit,
                                 accentColorHex = "#D946EF",
-                                autoHideAfterMs = 3500L
+                                animateIncrement = true,
+                                autoHideAfterMs = 4500L
                             )
                         } else {
                             val intent = Intent(
@@ -502,6 +564,22 @@ fun FocusGuardApp() {
                         if (updated.contains(pkg)) updated.remove(pkg) else updated.add(pkg)
                         blockedApps = updated
                         prefs.blockedApps = updated
+                    },
+                    onToggleSocialPack = {
+                        val installedSocials = installedApps
+                            .map { it.packageName }
+                            .filter { SocialPackages.contains(it) }
+                            .toSet()
+                        val allSocialBlocked = installedSocials.isNotEmpty() &&
+                            installedSocials.all { blockedApps.contains(it) }
+                        val updated = blockedApps.toMutableSet()
+                        if (allSocialBlocked) {
+                            updated.removeAll(installedSocials)
+                        } else {
+                            updated.addAll(installedSocials)
+                        }
+                        blockedApps = updated
+                        prefs.blockedApps = updated
                     }
                 )
 
@@ -530,6 +608,7 @@ fun HomeTab(
     studyMode: Boolean,
     blockShortsReels: Boolean,
     dynamicIslandOn: Boolean,
+    islandOffsetDp: Int,
     dailyLimit: Int,
     autoBlockAtLimit: Boolean,
     shortsCount: Int,
@@ -543,18 +622,16 @@ fun HomeTab(
     onToggleStudyMode: (Boolean) -> Unit,
     onToggleBlockShorts: (Boolean) -> Unit,
     onToggleDynamicIsland: (Boolean) -> Unit,
+    onChangeIslandOffset: (Int) -> Unit,
     onChangeDailyLimit: (Int) -> Unit,
     onToggleAutoBlockLimit: (Boolean) -> Unit,
     onTestIsland: () -> Unit
 ) {
     val totalWatched = shortsCount + reelsCount
     val limitProgress = if (dailyLimit > 0) (totalWatched.toFloat() / dailyLimit.toFloat()).coerceIn(0f, 1f) else 0f
-    val animatedProgress by animateFloatAsState(targetValue = limitProgress, animationSpec = tween(500), label = "limit")
-    val studyCardBorder by animateColorAsState(
-        targetValue = if (studyMode) Emerald else BorderSubtle,
-        animationSpec = tween(300),
-        label = "studyBorder"
-    )
+    val animatedProgress by animateFloatAsState(targetValue = limitProgress, animationSpec = tween(450), label = "limit")
+    val animatedScoreSweep by animateFloatAsState(targetValue = (focusScore / 100f) * 260f, animationSpec = tween(600), label = "score")
+
     val scoreColor = when {
         focusScore >= 75 -> Emerald
         focusScore >= 45 -> Amber
@@ -568,7 +645,7 @@ fun HomeTab(
         contentPadding = PaddingValues(top = 16.dp, bottom = 26.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        // Header with Focus Score Badge
+        // Minimal Luxury Header
         item {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -577,210 +654,291 @@ fun HomeTab(
             ) {
                 Column {
                     Text(
-                        text = "FocusGuard",
-                        fontSize = 27.sp,
-                        fontWeight = FontWeight.ExtraBold,
-                        color = TextPrimary,
-                        letterSpacing = (-0.6).sp
+                        text = greetingText().uppercase(Locale.getDefault()),
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = TextMuted,
+                        letterSpacing = 1.4.sp
                     )
                     Text(
-                        text = if (studyMode) "Strict Study Shield Active" else "Mindful Scrolling & Deep Focus",
-                        fontSize = 13.sp,
-                        color = if (studyMode) Emerald else TextSecondary
+                        text = "FocusGuard",
+                        fontSize = 28.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = TextPrimary,
+                        letterSpacing = (-0.8).sp
                     )
                 }
 
-                // Live Focus Score Pill
+                val allReady = serviceEnabled && overlayEnabled
                 Row(
                     modifier = Modifier
                         .clip(RoundedCornerShape(50))
-                        .background(SurfaceCard)
-                        .border(1.dp, scoreColor.copy(alpha = 0.55f), RoundedCornerShape(50))
-                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                        .background(if (allReady) Emerald.copy(alpha = 0.14f) else Rose.copy(alpha = 0.14f))
+                        .border(1.dp, if (allReady) Emerald.copy(alpha = 0.45f) else Rose.copy(alpha = 0.5f), RoundedCornerShape(50))
+                        .clickable {
+                            if (!serviceEnabled) onRequestAccessibility()
+                            else if (!overlayEnabled) onRequestOverlay()
+                        }
+                        .padding(horizontal = 12.dp, vertical = 7.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(8.dp)
+                            .size(7.dp)
                             .clip(CircleShape)
-                            .background(scoreColor)
+                            .background(if (allReady) Emerald else Rose)
                     )
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(
-                        text = "Score $focusScore",
-                        fontSize = 12.5.sp,
+                        text = if (allReady) "Shield Active" else "Setup Needed",
+                        fontSize = 12.sp,
                         fontWeight = FontWeight.Bold,
-                        color = scoreColor
+                        color = if (allReady) Emerald else Rose
                     )
                 }
             }
         }
 
-        // Compact Permission Status Strip (always clear, never misleading)
-        item {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                StatusChip(
-                    label = if (serviceEnabled) "Accessibility ON" else "Enable Accessibility",
-                    active = serviceEnabled,
-                    onClick = onRequestAccessibility,
-                    modifier = Modifier.weight(1f)
-                )
-                StatusChip(
-                    label = if (overlayEnabled) "Island Overlay ON" else "Enable Overlay",
-                    active = overlayEnabled,
-                    onClick = onRequestOverlay,
-                    modifier = Modifier.weight(1f)
-                )
+        // Only show Permission Setup Cards if something is missing
+        if (!serviceEnabled || !overlayEnabled) {
+            item {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    if (!serviceEnabled) {
+                        SetupActionCard(
+                            title = "Accessibility",
+                            subtitle = "Tap to turn ON",
+                            icon = Icons.Default.Warning,
+                            accent = Rose,
+                            onClick = onRequestAccessibility,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                    if (!overlayEnabled) {
+                        SetupActionCard(
+                            title = "Island Overlay",
+                            subtitle = "Allow on top",
+                            icon = Icons.Default.Layers,
+                            accent = Amber,
+                            onClick = onRequestOverlay,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
             }
         }
 
-        // Quick Protection Mode Selector (Eliminates toggle confusion)
+        // Hero Focus Score & Live Telemetry Card
         item {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(
-                    text = "Protection Mode",
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = TextSecondary
-                )
+            Card(
+                shape = RoundedCornerShape(24.dp),
+                colors = CardDefaults.cardColors(containerColor = SurfaceGlass),
+                border = BorderStroke(1.dp, BorderHairline),
+                modifier = Modifier.fillMaxWidth()
+            ) {
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    ProtectionPreset.entries.forEach { preset ->
-                        val isSelected = activePreset == preset
-                        val accent = when (preset) {
-                            ProtectionPreset.TRACK -> CyanGlow
-                            ProtectionPreset.LIMIT -> Amber
-                            ProtectionPreset.STRICT -> Emerald
-                        }
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(if (isSelected) accent.copy(alpha = 0.16f) else SurfaceCard)
-                                .border(
-                                    1.2.dp,
-                                    if (isSelected) accent else BorderSubtle,
-                                    RoundedCornerShape(14.dp)
-                                )
-                                .clickable { onSelectPreset(preset) }
-                                .padding(vertical = 11.dp, horizontal = 8.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = preset.label,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = if (isSelected) accent else TextSecondary,
-                                maxLines = 1
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(
+                            Brush.linearGradient(
+                                colors = listOf(Color(0xFF121827), Color(0xFF0B0F18))
                             )
+                        )
+                        .padding(18.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    // Circular Focus Gauge
+                    Box(
+                        modifier = Modifier.size(96.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Canvas(modifier = Modifier.fillMaxSize()) {
+                            val stroke = 9.dp.toPx()
+                            val arcSize = Size(size.width - stroke, size.height - stroke)
+                            val topLeft = Offset(stroke / 2f, stroke / 2f)
+
+                            drawArc(
+                                color = SurfaceElevated,
+                                startAngle = 140f,
+                                sweepAngle = 260f,
+                                useCenter = false,
+                                topLeft = topLeft,
+                                size = arcSize,
+                                style = Stroke(width = stroke, cap = StrokeCap.Round)
+                            )
+                            drawArc(
+                                color = scoreColor,
+                                startAngle = 140f,
+                                sweepAngle = animatedScoreSweep,
+                                useCenter = false,
+                                topLeft = topLeft,
+                                size = arcSize,
+                                style = Stroke(width = stroke, cap = StrokeCap.Round)
+                            )
+                        }
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text(
+                                text = "$focusScore",
+                                style = TextStyle(
+                                    fontSize = 26.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = TextPrimary,
+                                    fontFeatureSettings = "tnum"
+                                )
+                            )
+                            Text(
+                                text = "SCORE",
+                                fontSize = 9.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = scoreColor,
+                                letterSpacing = 1.sp
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.width(18.dp))
+
+                    // 2x2 Crisp Metric Grid
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            CompactMetric("Shorts", shortsCount.toString(), Rose, Modifier.weight(1f))
+                            CompactMetric("Reels", reelsCount.toString(), Magenta, Modifier.weight(1f))
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            CompactMetric("Blocked", blockedAttempts.toString(), Indigo, Modifier.weight(1f))
+                            CompactMetric("Focus", "${focusMinutesToday}m", Emerald, Modifier.weight(1f))
                         }
                     }
                 }
             }
         }
 
-        // Hero Strict Study Mode Card
+        // Segmented 3-Mode Control Bar + Strict Study Switch
         item {
             Card(
                 shape = RoundedCornerShape(22.dp),
-                colors = CardDefaults.cardColors(containerColor = SurfaceCard),
-                border = BorderStroke(1.5.dp, studyCardBorder),
+                colors = CardDefaults.cardColors(containerColor = SurfaceGlass),
+                border = BorderStroke(1.dp, if (studyMode) Emerald.copy(alpha = 0.55f) else BorderHairline),
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(
-                            Brush.linearGradient(
-                                colors = if (studyMode) {
-                                    listOf(Color(0xFF0A2E22), Color(0xFF0E1624))
-                                } else {
-                                    listOf(Color(0xFF111827), Color(0xFF0B101A))
-                                }
-                            )
-                        )
-                        .padding(18.dp)
-                ) {
+                Column(modifier = Modifier.padding(16.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.weight(1f)
-                        ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
                             Box(
                                 modifier = Modifier
-                                    .size(48.dp)
-                                    .clip(RoundedCornerShape(15.dp))
-                                    .background(if (studyMode) Emerald.copy(alpha = 0.2f) else SurfaceElevated)
-                                    .border(
-                                        1.dp,
-                                        if (studyMode) Emerald.copy(alpha = 0.5f) else BorderSubtle,
-                                        RoundedCornerShape(15.dp)
-                                    ),
+                                    .size(38.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(if (studyMode) Emerald.copy(alpha = 0.18f) else SurfaceElevated),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Icon(
                                     imageVector = Icons.Default.Shield,
                                     contentDescription = null,
                                     tint = if (studyMode) Emerald else TextSecondary,
-                                    modifier = Modifier.size(26.dp)
+                                    modifier = Modifier.size(21.dp)
                                 )
                             }
-                            Spacer(modifier = Modifier.width(14.dp))
+                            Spacer(modifier = Modifier.width(12.dp))
                             Column {
                                 Text(
-                                    text = "Strict Study Mode",
-                                    fontSize = 17.sp,
+                                    text = "Protection Mode",
+                                    fontSize = 15.5.sp,
                                     fontWeight = FontWeight.Bold,
                                     color = TextPrimary
                                 )
                                 Text(
-                                    text = if (studyMode) "Selected apps & Shorts/Reels blocked" else "Lock all distracting apps with 1 tap",
-                                    fontSize = 12.sp,
+                                    text = activePreset.desc,
+                                    fontSize = 11.5.sp,
                                     color = TextSecondary
                                 )
                             }
                         }
+                    }
+
+                    Spacer(modifier = Modifier.height(14.dp))
+
+                    // Segmented Pill Switcher
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(Color(0xFF080B12))
+                            .padding(4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        ProtectionPreset.entries.forEach { preset ->
+                            val isSelected = activePreset == preset
+                            val accent = when (preset) {
+                                ProtectionPreset.TRACK -> Cyan
+                                ProtectionPreset.LIMIT -> Amber
+                                ProtectionPreset.STRICT -> Emerald
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(11.dp))
+                                    .background(if (isSelected) accent.copy(alpha = 0.2f) else Color.Transparent)
+                                    .border(
+                                        1.dp,
+                                        if (isSelected) accent.copy(alpha = 0.65f) else Color.Transparent,
+                                        RoundedCornerShape(11.dp)
+                                    )
+                                    .clickable { onSelectPreset(preset) }
+                                    .padding(vertical = 9.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = preset.label,
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (isSelected) accent else TextMuted
+                                )
+                            }
+                        }
+                    }
+
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 13.dp), color = BorderHairline)
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Strict Study Lock", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = TextPrimary)
+                            Text("Immediately closes selected distracting apps", fontSize = 11.5.sp, color = TextSecondary)
+                        }
                         Switch(
                             checked = studyMode,
                             onCheckedChange = onToggleStudyMode,
-                            colors = SwitchDefaults.colors(
-                                checkedThumbColor = Color.White,
-                                checkedTrackColor = Emerald
-                            )
+                            colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = Emerald)
                         )
                     }
                 }
             }
         }
 
-        // 4-Tile Live Stats Row
-        item {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                MiniStatCard("Shorts", shortsCount.toString(), Rose, Modifier.weight(1f))
-                MiniStatCard("Reels", reelsCount.toString(), Purple, Modifier.weight(1f))
-                MiniStatCard("Blocked", blockedAttempts.toString(), Indigo, Modifier.weight(1f))
-                MiniStatCard("Focus", "${focusMinutesToday}m", Emerald, Modifier.weight(1f))
-            }
-        }
-
-        // Dynamic Island Live Preview & Control Card
+        // Dynamic Island Studio Card (Preview + Test + Notch Position Slider)
         item {
             Card(
-                shape = RoundedCornerShape(20.dp),
-                colors = CardDefaults.cardColors(containerColor = SurfaceCard),
-                border = BorderStroke(1.dp, BorderSubtle),
+                shape = RoundedCornerShape(22.dp),
+                colors = CardDefaults.cardColors(containerColor = SurfaceGlass),
+                border = BorderStroke(1.dp, BorderHairline),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(modifier = Modifier.padding(16.dp)) {
@@ -790,33 +948,22 @@ fun HomeTab(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "Dynamic Island Counter",
-                                fontSize = 16.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = TextPrimary
-                            )
-                            Text(
-                                text = "Live pill while scrolling Shorts & Reels",
-                                fontSize = 12.sp,
-                                color = TextSecondary
-                            )
+                            Text("Dynamic Island", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = TextPrimary)
+                            Text("Tap the floating pill to expand quick Exit controls", fontSize = 11.5.sp, color = TextSecondary)
                         }
-                        Switch(
-                            checked = dynamicIslandOn,
-                            onCheckedChange = onToggleDynamicIsland
-                        )
+                        Switch(checked = dynamicIslandOn, onCheckedChange = onToggleDynamicIsland)
                     }
 
-                    Spacer(modifier = Modifier.height(14.dp))
+                    Spacer(modifier = Modifier.height(12.dp))
 
+                    // Realistic Preview Stage
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(16.dp))
-                            .background(Color(0xFF06090F))
-                            .border(1.dp, Color(0xFF1A2234), RoundedCornerShape(16.dp))
-                            .padding(vertical = 11.dp, horizontal = 12.dp),
+                            .background(Color(0xFF06080E))
+                            .border(1.dp, Color(0xFF182032), RoundedCornerShape(16.dp))
+                            .padding(horizontal = 12.dp, vertical = 12.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
@@ -824,7 +971,7 @@ fun HomeTab(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(50))
                                 .background(Color.Black)
-                                .border(1.dp, Color(0xFF2B3548), RoundedCornerShape(50))
+                                .border(1.dp, Color(0xFF334155), RoundedCornerShape(50))
                                 .padding(horizontal = 12.dp, vertical = 7.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
@@ -832,45 +979,72 @@ fun HomeTab(
                                 modifier = Modifier
                                     .size(8.dp)
                                     .clip(CircleShape)
-                                    .background(Purple)
+                                    .background(Magenta)
                             )
                             Spacer(modifier = Modifier.width(8.dp))
-                            Text(
-                                text = "Reels",
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = Color.White
-                            )
+                            Text("Reels", fontSize = 11.5.sp, fontWeight = FontWeight.Bold, color = TextSecondary)
                             Spacer(modifier = Modifier.width(8.dp))
                             Box(
                                 modifier = Modifier
-                                    .clip(RoundedCornerShape(50))
-                                    .background(Color(0xFF162133))
-                                    .padding(horizontal = 8.dp, vertical = 2.dp)
-                            ) {
-                                Text(
-                                    text = if (dailyLimit > 0) "$totalWatched/$dailyLimit" else "$totalWatched watched",
-                                    fontSize = 11.sp,
+                                    .width(1.dp)
+                                    .height(11.dp)
+                                    .background(Color(0xFF2A3448))
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = if (dailyLimit > 0) "$reelsCount • $totalWatched/$dailyLimit" else "$reelsCount watched",
+                                style = TextStyle(
+                                    fontSize = 11.5.sp,
                                     fontWeight = FontWeight.Bold,
-                                    color = Emerald
+                                    color = TextPrimary,
+                                    fontFeatureSettings = "tnum"
                                 )
-                            }
+                            )
                         }
 
                         TextButton(onClick = onTestIsland) {
-                            Text("Test (3s)", color = CyanGlow, fontWeight = FontWeight.Bold)
+                            Text("Test Live", color = Cyan, fontWeight = FontWeight.Bold, fontSize = 12.5.sp)
                         }
                     }
+
+                    Spacer(modifier = Modifier.height(10.dp))
+
+                    // Vertical Notch Alignment Slider
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Default.Tune, contentDescription = null, tint = TextMuted, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Top Position (Notch Offset)", fontSize = 12.sp, color = TextSecondary)
+                        }
+                        Text(
+                            text = "${islandOffsetDp}dp",
+                            style = TextStyle(fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Cyan, fontFeatureSettings = "tnum")
+                        )
+                    }
+                    Slider(
+                        value = islandOffsetDp.toFloat(),
+                        onValueChange = { onChangeIslandOffset(it.toInt()) },
+                        valueRange = 0f..56f,
+                        colors = SliderDefaults.colors(
+                            thumbColor = Cyan,
+                            activeTrackColor = Cyan,
+                            inactiveTrackColor = SurfaceElevated
+                        )
+                    )
                 }
             }
         }
 
-        // Shorts & Reels Quota & Auto-Block Card
+        // Daily Shorts & Reels Quota Card
         item {
             Card(
-                shape = RoundedCornerShape(20.dp),
-                colors = CardDefaults.cardColors(containerColor = SurfaceCard),
-                border = BorderStroke(1.dp, BorderSubtle),
+                shape = RoundedCornerShape(22.dp),
+                colors = CardDefaults.cardColors(containerColor = SurfaceGlass),
+                border = BorderStroke(1.dp, BorderHairline),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(modifier = Modifier.padding(16.dp)) {
@@ -879,43 +1053,20 @@ fun HomeTab(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Icon(Icons.Default.Block, contentDescription = null, tint = Amber)
-                            Spacer(modifier = Modifier.width(10.dp))
-                            Column {
-                                Text("Always Block Shorts & Reels", fontWeight = FontWeight.SemiBold, color = TextPrimary)
-                                Text("Keep OFF to count with Dynamic Island", fontSize = 12.sp, color = TextSecondary)
-                            }
-                        }
-                        Switch(checked = blockShortsReels, onCheckedChange = onToggleBlockShorts)
-                    }
-
-                    HorizontalDivider(modifier = Modifier.padding(vertical = 12.dp), color = BorderSubtle)
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = "Daily Shorts/Reels Quota",
-                            fontWeight = FontWeight.SemiBold,
-                            color = TextPrimary,
-                            fontSize = 14.sp
-                        )
+                        Text("Daily Shorts & Reels Quota", fontWeight = FontWeight.Bold, color = TextPrimary, fontSize = 15.5.sp)
                         Text(
                             text = if (dailyLimit == 0) "Unlimited" else "$totalWatched / $dailyLimit",
-                            fontWeight = FontWeight.Bold,
-                            color = if (dailyLimit > 0 && totalWatched >= dailyLimit) Rose else Emerald,
-                            fontSize = 14.sp
+                            style = TextStyle(
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = if (dailyLimit > 0 && totalWatched >= dailyLimit) Rose else Emerald,
+                                fontFeatureSettings = "tnum"
+                            )
                         )
                     }
 
                     if (dailyLimit > 0) {
-                        Spacer(modifier = Modifier.height(8.dp))
+                        Spacer(modifier = Modifier.height(10.dp))
                         LinearProgressIndicator(
                             progress = { animatedProgress },
                             modifier = Modifier
@@ -924,25 +1075,43 @@ fun HomeTab(
                                 .clip(RoundedCornerShape(50)),
                             color = when {
                                 animatedProgress >= 1f -> Rose
-                                animatedProgress >= 0.7f -> Amber
+                                animatedProgress >= 0.72f -> Amber
                                 else -> Emerald
                             },
                             trackColor = SurfaceElevated
                         )
                     }
 
-                    Spacer(modifier = Modifier.height(6.dp))
-                    Slider(
-                        value = dailyLimit.toFloat(),
-                        onValueChange = { onChangeDailyLimit((it.toInt() / 5) * 5) },
-                        valueRange = 0f..100f,
-                        steps = 19,
-                        colors = SliderDefaults.colors(
-                            thumbColor = Emerald,
-                            activeTrackColor = Emerald,
-                            inactiveTrackColor = SurfaceElevated
-                        )
-                    )
+                    Spacer(modifier = Modifier.height(12.dp))
+
+                    // Quick Quota Presets
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        listOf(10, 20, 30, 50, 0).forEach { q ->
+                            val selected = dailyLimit == q
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(if (selected) Emerald.copy(alpha = 0.18f) else SurfaceElevated)
+                                    .border(1.dp, if (selected) Emerald else Color.Transparent, RoundedCornerShape(10.dp))
+                                    .clickable { onChangeDailyLimit(q) }
+                                    .padding(vertical = 7.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = if (q == 0) "∞" else "$q",
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (selected) Emerald else TextSecondary
+                                )
+                            }
+                        }
+                    }
+
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 12.dp), color = BorderHairline)
 
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -950,10 +1119,24 @@ fun HomeTab(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text("Auto-Block at Daily Quota", fontSize = 13.5.sp, fontWeight = FontWeight.Medium, color = TextPrimary)
-                            Text("Auto-exits Reels/Shorts once limit is hit", fontSize = 11.5.sp, color = TextSecondary)
+                            Text("Auto-Block at Quota", fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, color = TextPrimary)
+                            Text("Exits Shorts/Reels automatically after limit", fontSize = 11.5.sp, color = TextSecondary)
                         }
                         Switch(checked = autoBlockAtLimit, onCheckedChange = onToggleAutoBlockLimit)
+                    }
+
+                    Spacer(modifier = Modifier.height(8.dp))
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Always Block Shorts & Reels", fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, color = TextPrimary)
+                            Text("Zero tolerance mode (turn OFF to count)", fontSize = 11.5.sp, color = TextSecondary)
+                        }
+                        Switch(checked = blockShortsReels, onCheckedChange = onToggleBlockShorts)
                     }
                 }
             }
@@ -962,38 +1145,51 @@ fun HomeTab(
 }
 
 @Composable
-fun StatusChip(
-    label: String,
-    active: Boolean,
+fun SetupActionCard(
+    title: String,
+    subtitle: String,
+    icon: ImageVector,
+    accent: Color,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val accent = if (active) Emerald else Rose
     Row(
         modifier = modifier
-            .clip(RoundedCornerShape(14.dp))
-            .background(accent.copy(alpha = 0.12f))
-            .border(1.dp, accent.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
+            .clip(RoundedCornerShape(16.dp))
+            .background(accent.copy(alpha = 0.13f))
+            .border(1.dp, accent.copy(alpha = 0.5f), RoundedCornerShape(16.dp))
             .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.Center
+            .padding(horizontal = 12.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically
     ) {
-        Icon(
-            imageVector = if (active) Icons.Default.CheckCircle else Icons.Default.Warning,
-            contentDescription = null,
-            tint = accent,
-            modifier = Modifier.size(16.dp)
-        )
-        Spacer(modifier = Modifier.width(6.dp))
+        Icon(icon, contentDescription = null, tint = accent, modifier = Modifier.size(20.dp))
+        Spacer(modifier = Modifier.width(10.dp))
+        Column {
+            Text(title, fontWeight = FontWeight.Bold, color = TextPrimary, fontSize = 13.sp, maxLines = 1)
+            Text(subtitle, color = accent, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+        }
+    }
+}
+
+@Composable
+fun CompactMetric(label: String, value: String, accent: Color, modifier: Modifier = Modifier) {
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(13.dp))
+            .background(Color(0xFF0A0E17))
+            .border(1.dp, BorderHairline, RoundedCornerShape(13.dp))
+            .padding(horizontal = 10.dp, vertical = 8.dp)
+    ) {
         Text(
-            text = label,
-            fontSize = 11.5.sp,
-            fontWeight = FontWeight.Bold,
-            color = if (active) Emerald else TextPrimary,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
+            text = value,
+            style = TextStyle(
+                fontSize = 18.sp,
+                fontWeight = FontWeight.ExtraBold,
+                color = accent,
+                fontFeatureSettings = "tnum"
+            )
         )
+        Text(text = label, fontSize = 11.sp, color = TextSecondary)
     }
 }
 
@@ -1025,8 +1221,8 @@ fun FocusTab(
     ) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             Text(
-                text = "Deep Focus Timer",
-                fontSize = 24.sp,
+                text = "Deep Focus",
+                fontSize = 25.sp,
                 fontWeight = FontWeight.ExtraBold,
                 color = TextPrimary
             )
@@ -1039,10 +1235,10 @@ fun FocusTab(
 
         Box(
             contentAlignment = Alignment.Center,
-            modifier = Modifier.size(255.dp)
+            modifier = Modifier.size(260.dp)
         ) {
             Canvas(modifier = Modifier.fillMaxSize()) {
-                val stroke = 15.dp.toPx()
+                val stroke = 14.dp.toPx()
                 val arcSize = Size(size.width - stroke, size.height - stroke)
                 val topLeft = Offset(stroke / 2f, stroke / 2f)
 
@@ -1057,7 +1253,7 @@ fun FocusTab(
                 )
 
                 drawArc(
-                    brush = Brush.sweepGradient(listOf(Emerald, CyanGlow, Indigo, Emerald)),
+                    brush = Brush.sweepGradient(listOf(Emerald, Cyan, Indigo, Emerald)),
                     startAngle = -90f,
                     sweepAngle = animatedSweep,
                     useCenter = false,
@@ -1070,39 +1266,50 @@ fun FocusTab(
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 Text(
                     text = String.format(Locale.getDefault(), "%02d:%02d", mins, secs),
-                    fontSize = 50.sp,
-                    fontWeight = FontWeight.ExtraBold,
-                    color = TextPrimary
+                    style = TextStyle(
+                        fontSize = 52.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = TextPrimary,
+                        fontFeatureSettings = "tnum"
+                    )
                 )
-                Text(
-                    text = if (timerRunning) "RUNNING IN BACKGROUND" else "READY TO STUDY",
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = if (timerRunning) Emerald else TextSecondary,
-                    letterSpacing = 1.4.sp
-                )
+                Spacer(modifier = Modifier.height(4.dp))
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(if (timerRunning) Emerald.copy(alpha = 0.16f) else SurfaceElevated)
+                        .padding(horizontal = 12.dp, vertical = 4.dp)
+                ) {
+                    Text(
+                        text = if (timerRunning) "ACTIVE SESSION" else "READY",
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = if (timerRunning) Emerald else TextSecondary,
+                        letterSpacing = 1.4.sp
+                    )
+                }
             }
         }
 
         Row(
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            listOf(15, 25, 45, 60).forEach { preset ->
+            listOf(15, 25, 45, 60, 90).forEach { preset ->
                 val isSelected = selectedPresetMin == preset
                 Box(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(if (isSelected) Emerald.copy(alpha = 0.2f) else SurfaceCard)
-                        .border(1.dp, if (isSelected) Emerald else BorderSubtle, RoundedCornerShape(14.dp))
+                        .clip(RoundedCornerShape(13.dp))
+                        .background(if (isSelected) Emerald.copy(alpha = 0.2f) else SurfaceGlass)
+                        .border(1.dp, if (isSelected) Emerald else BorderHairline, RoundedCornerShape(13.dp))
                         .clickable { onSelectPreset(preset) }
-                        .padding(horizontal = 16.dp, vertical = 10.dp)
+                        .padding(horizontal = 13.dp, vertical = 9.dp)
                 ) {
                     Text(
                         text = "${preset}m",
                         color = if (isSelected) Emerald else TextSecondary,
                         fontWeight = FontWeight.Bold,
-                        fontSize = 14.sp
+                        fontSize = 13.sp
                     )
                 }
             }
@@ -1114,11 +1321,11 @@ fun FocusTab(
         ) {
             Button(
                 onClick = onToggleRun,
-                shape = RoundedCornerShape(16.dp),
+                shape = RoundedCornerShape(18.dp),
                 colors = ButtonDefaults.buttonColors(containerColor = if (timerRunning) Amber else Emerald),
                 modifier = Modifier
                     .height(54.dp)
-                    .width(168.dp)
+                    .width(172.dp)
             ) {
                 Icon(
                     imageVector = if (timerRunning) Icons.Default.Pause else Icons.Default.PlayArrow,
@@ -1129,15 +1336,15 @@ fun FocusTab(
                 Text(
                     text = if (timerRunning) "Pause" else "Start Focus",
                     color = Color.Black,
-                    fontWeight = FontWeight.Bold,
+                    fontWeight = FontWeight.ExtraBold,
                     fontSize = 15.sp
                 )
             }
 
             OutlinedButton(
                 onClick = onReset,
-                shape = RoundedCornerShape(16.dp),
-                border = BorderStroke(1.dp, BorderSubtle),
+                shape = RoundedCornerShape(18.dp),
+                border = BorderStroke(1.dp, BorderHairline),
                 modifier = Modifier.height(54.dp)
             ) {
                 Icon(Icons.Default.Refresh, contentDescription = "Reset", tint = TextPrimary)
@@ -1146,8 +1353,8 @@ fun FocusTab(
 
         Card(
             shape = RoundedCornerShape(18.dp),
-            colors = CardDefaults.cardColors(containerColor = SurfaceCard),
-            border = BorderStroke(1.dp, BorderSubtle),
+            colors = CardDefaults.cardColors(containerColor = SurfaceGlass),
+            border = BorderStroke(1.dp, BorderHairline),
             modifier = Modifier.fillMaxWidth()
         ) {
             Row(
@@ -1161,8 +1368,8 @@ fun FocusTab(
                     Icon(Icons.Default.Lock, contentDescription = null, tint = Emerald)
                     Spacer(modifier = Modifier.width(10.dp))
                     Column {
-                        Text("Auto-Enable Study Mode", fontWeight = FontWeight.SemiBold, color = TextPrimary, fontSize = 14.sp)
-                        Text("Blocks selected apps when timer starts", fontSize = 12.sp, color = TextSecondary)
+                        Text("Auto-Enable Study Lock", fontWeight = FontWeight.SemiBold, color = TextPrimary, fontSize = 14.sp)
+                        Text("Locks selected distracting apps on Start", fontSize = 11.5.sp, color = TextSecondary)
                     }
                 }
                 Switch(checked = autoStudyOnTimer, onCheckedChange = onToggleAutoStudy)
@@ -1175,7 +1382,8 @@ fun FocusTab(
 fun AppsTab(
     installedApps: List<AppItem>,
     blockedApps: Set<String>,
-    onToggleApp: (String) -> Unit
+    onToggleApp: (String) -> Unit,
+    onToggleSocialPack: () -> Unit
 ) {
     var searchQuery by remember { mutableStateOf("") }
     var showBlockedOnly by remember { mutableStateOf(false) }
@@ -1200,32 +1408,44 @@ fun AppsTab(
             .fillMaxSize()
             .padding(horizontal = 16.dp, vertical = 14.dp)
     ) {
-        Text(
-            text = "App Blocker",
-            fontSize = 24.sp,
-            fontWeight = FontWeight.ExtraBold,
-            color = TextPrimary
-        )
-        Text(
-            text = "$activeBlockedCount apps selected for Strict Study Mode",
-            fontSize = 13.sp,
-            color = TextSecondary
-        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column {
+                Text("App Blocker", fontSize = 24.sp, fontWeight = FontWeight.ExtraBold, color = TextPrimary)
+                Text("$activeBlockedCount apps locked in Strict Mode", fontSize = 12.5.sp, color = TextSecondary)
+            }
+            Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(Indigo.copy(alpha = 0.18f))
+                    .border(1.dp, Indigo.copy(alpha = 0.5f), RoundedCornerShape(12.dp))
+                    .clickable(onClick = onToggleSocialPack)
+                    .padding(horizontal = 11.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(Icons.Default.Bolt, contentDescription = null, tint = Indigo, modifier = Modifier.size(15.dp))
+                Spacer(modifier = Modifier.width(4.dp))
+                Text("Social Pack", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = TextPrimary)
+            }
+        }
 
         Spacer(modifier = Modifier.height(12.dp))
 
         OutlinedTextField(
             value = searchQuery,
             onValueChange = { searchQuery = it },
-            placeholder = { Text("Search installed apps...", color = TextSecondary) },
-            leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, tint = TextSecondary) },
+            placeholder = { Text("Search installed apps...", color = TextMuted) },
+            leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, tint = TextMuted) },
             singleLine = true,
             shape = RoundedCornerShape(14.dp),
             colors = OutlinedTextFieldDefaults.colors(
-                focusedContainerColor = SurfaceCard,
-                unfocusedContainerColor = SurfaceCard,
+                focusedContainerColor = SurfaceGlass,
+                unfocusedContainerColor = SurfaceGlass,
                 focusedBorderColor = Emerald,
-                unfocusedBorderColor = BorderSubtle,
+                unfocusedBorderColor = BorderHairline,
                 focusedTextColor = TextPrimary,
                 unfocusedTextColor = TextPrimary
             ),
@@ -1235,7 +1455,7 @@ fun AppsTab(
         Spacer(modifier = Modifier.height(10.dp))
 
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            FilterPill("All Apps (${installedApps.size})", !showBlockedOnly) { showBlockedOnly = false }
+            FilterPill("All (${installedApps.size})", !showBlockedOnly) { showBlockedOnly = false }
             FilterPill("Blocked ($activeBlockedCount)", showBlockedOnly) { showBlockedOnly = true }
         }
 
@@ -1250,9 +1470,9 @@ fun AppsTab(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(15.dp))
-                        .background(if (isBlocked) Color(0xFF1A1422) else SurfaceCard)
-                        .border(1.dp, if (isBlocked) Rose.copy(alpha = 0.5f) else BorderSubtle, RoundedCornerShape(15.dp))
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(if (isBlocked) Color(0xFF1A121D) else SurfaceGlass)
+                        .border(1.dp, if (isBlocked) Rose.copy(alpha = 0.45f) else BorderHairline, RoundedCornerShape(16.dp))
                         .clickable { onToggleApp(app.packageName) }
                         .padding(horizontal = 12.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically
@@ -1290,7 +1510,7 @@ fun AppsTab(
                         )
                         Text(
                             text = app.packageName,
-                            color = TextSecondary,
+                            color = TextMuted,
                             fontSize = 11.sp,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
@@ -1325,11 +1545,14 @@ fun StatsTab(
     var selectedDayIndex by remember { mutableStateOf(weeklyStats.lastIndex.coerceAtLeast(0)) }
 
     val inspectedDay = weeklyStats.getOrNull(selectedDayIndex)
+    val weeklyTotalVideos = weeklyStats.sumOf { it.shorts + it.reels }
+    val weeklyAvg = weeklyTotalVideos / 7
+    val estSavedMinutes = ((blockedAttempts * 45) / 60).coerceAtLeast(0)
 
     if (showConfirmReset) {
         AlertDialog(
             onDismissRequest = { showConfirmReset = false },
-            containerColor = SurfaceCard,
+            containerColor = SurfaceGlass,
             title = { Text("Reset Today's Counts?", color = TextPrimary) },
             text = { Text("This will reset today's Shorts, Reels, and Blocked counters to 0.", color = TextSecondary) },
             confirmButton = {
@@ -1363,7 +1586,7 @@ fun StatsTab(
             ) {
                 Column {
                     Text("Digital Wellbeing", fontSize = 24.sp, fontWeight = FontWeight.ExtraBold, color = TextPrimary)
-                    Text("Tap any bar to inspect daily activity", fontSize = 13.sp, color = TextSecondary)
+                    Text("Tap any bar to inspect daily activity", fontSize = 12.5.sp, color = TextSecondary)
                 }
                 IconButton(onClick = { showConfirmReset = true }) {
                     Icon(Icons.Default.Refresh, contentDescription = "Reset today", tint = TextSecondary)
@@ -1371,13 +1594,25 @@ fun StatsTab(
             }
         }
 
-        // Interactive 7-Day Bar Chart
+        // Insight Summary Strip
+        item {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                CompactMetric("7-Day Avg", "$weeklyAvg/day", Cyan, Modifier.weight(1f))
+                CompactMetric("Est. Saved", "${estSavedMinutes}m", Emerald, Modifier.weight(1f))
+                CompactMetric("Focus Score", "$focusScore", Indigo, Modifier.weight(1f))
+            }
+        }
+
+        // Interactive 7-Day Stacked Chart
         item {
             val maxTotal = (weeklyStats.maxOfOrNull { it.shorts + it.reels } ?: 1).coerceAtLeast(5)
             Card(
-                shape = RoundedCornerShape(20.dp),
-                colors = CardDefaults.cardColors(containerColor = SurfaceCard),
-                border = BorderStroke(1.dp, BorderSubtle),
+                shape = RoundedCornerShape(22.dp),
+                colors = CardDefaults.cardColors(containerColor = SurfaceGlass),
+                border = BorderStroke(1.dp, BorderHairline),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(modifier = Modifier.padding(16.dp)) {
@@ -1385,10 +1620,10 @@ fun StatsTab(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Text("Last 7 Days (Shorts + Reels)", fontWeight = FontWeight.Bold, color = TextPrimary)
+                        Text("7-Day Shorts & Reels", fontWeight = FontWeight.Bold, color = TextPrimary)
                         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             LegendDot("Shorts", Rose)
-                            LegendDot("Reels", Purple)
+                            LegendDot("Reels", Magenta)
                         }
                     }
 
@@ -1413,21 +1648,24 @@ fun StatsTab(
                                 modifier = Modifier
                                     .weight(1f)
                                     .clip(RoundedCornerShape(10.dp))
-                                    .background(if (isSelected) SurfaceElevated.copy(alpha = 0.7f) else Color.Transparent)
+                                    .background(if (isSelected) SurfaceElevated.copy(alpha = 0.75f) else Color.Transparent)
                                     .clickable { selectedDayIndex = idx }
                                     .padding(vertical = 4.dp)
                             ) {
                                 Text(
                                     text = total.toString(),
-                                    fontSize = 11.sp,
-                                    color = if (isSelected || total > 0) TextPrimary else TextSecondary,
-                                    fontWeight = FontWeight.Bold
+                                    style = TextStyle(
+                                        fontSize = 11.sp,
+                                        color = if (isSelected || total > 0) TextPrimary else TextMuted,
+                                        fontWeight = FontWeight.Bold,
+                                        fontFeatureSettings = "tnum"
+                                    )
                                 )
                                 Spacer(modifier = Modifier.height(4.dp))
                                 Column(
                                     modifier = Modifier
                                         .width(20.dp)
-                                        .height((102f * barHeightFraction).dp)
+                                        .height((100f * barHeightFraction).dp)
                                         .clip(RoundedCornerShape(topStart = 7.dp, topEnd = 7.dp))
                                 ) {
                                     if (total == 0) {
@@ -1442,7 +1680,7 @@ fun StatsTab(
                                                 modifier = Modifier
                                                     .fillMaxWidth()
                                                     .weight((1f - shortsFraction).coerceAtLeast(0.01f))
-                                                    .background(Purple)
+                                                    .background(Magenta)
                                             )
                                         }
                                         if (day.shorts > 0) {
@@ -1482,24 +1720,15 @@ fun StatsTab(
             val fMin = inspectedDay?.focusMinutes ?: focusMinutesToday
 
             Card(
-                shape = RoundedCornerShape(20.dp),
-                colors = CardDefaults.cardColors(containerColor = SurfaceCard),
-                border = BorderStroke(1.dp, BorderSubtle),
+                shape = RoundedCornerShape(22.dp),
+                colors = CardDefaults.cardColors(containerColor = SurfaceGlass),
+                border = BorderStroke(1.dp, BorderHairline),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(title, fontWeight = FontWeight.Bold, color = TextPrimary, fontSize = 16.sp)
-                        if (inspectedDay == null || inspectedDay.dayLabel == "Today") {
-                            Text("Focus Score: $focusScore/100", color = Emerald, fontWeight = FontWeight.Bold, fontSize = 12.5.sp)
-                        }
-                    }
+                    Text(title, fontWeight = FontWeight.Bold, color = TextPrimary, fontSize = 16.sp)
                     StatRow("YouTube Shorts Watched", "$sCount videos", Rose)
-                    StatRow("Instagram Reels Watched", "$rCount videos", Purple)
+                    StatRow("Instagram Reels Watched", "$rCount videos", Magenta)
                     StatRow("Distractions Blocked", "$bCount times", Indigo)
                     StatRow("Deep Focus Completed", "$fMin mins", Emerald)
                 }
@@ -1509,31 +1738,12 @@ fun StatsTab(
 }
 
 @Composable
-fun MiniStatCard(label: String, value: String, accent: Color, modifier: Modifier = Modifier) {
-    Card(
-        shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(containerColor = SurfaceCard),
-        border = BorderStroke(1.dp, BorderSubtle),
-        modifier = modifier
-    ) {
-        Column(
-            modifier = Modifier.padding(vertical = 13.dp, horizontal = 6.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
-        ) {
-            Text(value, fontSize = 20.sp, fontWeight = FontWeight.ExtraBold, color = accent)
-            Spacer(modifier = Modifier.height(2.dp))
-            Text(label, fontSize = 11.sp, color = TextSecondary)
-        }
-    }
-}
-
-@Composable
 fun FilterPill(text: String, selected: Boolean, onClick: () -> Unit) {
     Box(
         modifier = Modifier
             .clip(RoundedCornerShape(50))
-            .background(if (selected) Emerald.copy(alpha = 0.18f) else SurfaceCard)
-            .border(1.dp, if (selected) Emerald else BorderSubtle, RoundedCornerShape(50))
+            .background(if (selected) Emerald.copy(alpha = 0.18f) else SurfaceGlass)
+            .border(1.dp, if (selected) Emerald else BorderHairline, RoundedCornerShape(50))
             .clickable(onClick = onClick)
             .padding(horizontal = 14.dp, vertical = 7.dp)
     ) {
@@ -1563,6 +1773,14 @@ fun StatRow(label: String, value: String, accent: Color) {
         verticalAlignment = Alignment.CenterVertically
     ) {
         Text(label, color = TextSecondary, fontSize = 14.sp)
-        Text(value, color = accent, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+        Text(
+            text = value,
+            style = TextStyle(
+                color = accent,
+                fontWeight = FontWeight.Bold,
+                fontSize = 14.sp,
+                fontFeatureSettings = "tnum"
+            )
+        )
     }
 }

@@ -17,7 +17,7 @@ data class DailyStat(
 
 class PrefsManager(context: Context) {
     private val prefs: SharedPreferences =
-        context.getSharedPreferences("focusguard_prefs_v4", Context.MODE_PRIVATE)
+        context.getSharedPreferences("focusguard_prefs_v5", Context.MODE_PRIVATE)
 
     private fun dateKey(offsetDays: Int = 0): String {
         val cal = Calendar.getInstance()
@@ -43,6 +43,11 @@ class PrefsManager(context: Context) {
         get() = prefs.getBoolean("dynamic_island_enabled", true)
         set(value) = prefs.edit().putBoolean("dynamic_island_enabled", value).apply()
 
+    // Vertical top offset in dp (0..64) so user can align Island cleanly with any camera cutout
+    var islandTopOffsetDp: Int
+        get() = prefs.getInt("island_top_offset_dp", 8)
+        set(value) = prefs.edit().putInt("island_top_offset_dp", value.coerceIn(0, 64)).apply()
+
     var dailyReelLimit: Int
         get() = prefs.getInt("daily_reel_limit", 20) // 0 = Unlimited
         set(value) = prefs.edit().putInt("daily_reel_limit", value.coerceIn(0, 100)).apply()
@@ -55,7 +60,6 @@ class PrefsManager(context: Context) {
         get() = prefs.getBoolean("auto_study_on_timer", true)
         set(value) = prefs.edit().putBoolean("auto_study_on_timer", value).apply()
 
-    // Wall-clock persisted Pomodoro timer so minimizing the app never loses time
     var timerRunning: Boolean
         get() = prefs.getBoolean("timer_running", false)
         set(value) = prefs.edit().putBoolean("timer_running", value).apply()
@@ -93,7 +97,6 @@ class PrefsManager(context: Context) {
             blockedApps = defaults
             blockedAppsInitialized = true
         } else {
-            // Keep blockedApps strictly synced with currently installed packages (zero count mismatch)
             val cleaned = blockedApps.intersect(installedPackages)
             if (cleaned.size != blockedApps.size) {
                 blockedApps = cleaned
@@ -144,24 +147,22 @@ class PrefsManager(context: Context) {
     fun getCompletedSessionsToday(): Int = prefs.getInt("focus_sessions_${dateKey()}", 0)
 
     fun calculateFocusScore(): Int {
-        var score = 70
+        var score = 75
         val focusMin = getTotalFocusMinutesToday()
         val totalShortsReels = getTodayTotalShortVideos()
         val limit = dailyReelLimit
 
-        // Reward focus time (+1 per 2 mins, up to +30)
-        score += (focusMin / 2).coerceAtMost(30)
+        score += (focusMin / 2).coerceAtMost(25)
 
-        // Penalize heavy scrolling
         if (limit > 0) {
             val ratio = totalShortsReels.toFloat() / limit.toFloat()
             if (ratio > 1f) {
-                score -= (25 + ((totalShortsReels - limit) * 2)).coerceAtMost(55)
+                score -= (25 + ((totalShortsReels - limit) * 2)).coerceAtMost(60)
             } else {
-                score -= (ratio * 20f).toInt()
+                score -= (ratio * 22f).toInt()
             }
         } else {
-            score -= (totalShortsReels / 2).coerceAtMost(40)
+            score -= (totalShortsReels / 2).coerceAtMost(45)
         }
 
         return score.coerceIn(10, 100)
