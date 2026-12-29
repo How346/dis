@@ -30,6 +30,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Apps
 import androidx.compose.material.icons.filled.BarChart
 import androidx.compose.material.icons.filled.Block
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.Lock
@@ -66,10 +67,10 @@ import androidx.lifecycle.LifecycleEventObserver
 import kotlinx.coroutines.delay
 import java.util.Locale
 
-private val BgObsidian = Color(0xFF06080D)
-private val SurfaceCard = Color(0xFF10141F)
-private val SurfaceElevated = Color(0xFF171D2C)
-private val BorderSubtle = Color(0xFF21293B)
+private val BgObsidian = Color(0xFF05070B)
+private val SurfaceCard = Color(0xFF0E131F)
+private val SurfaceElevated = Color(0xFF161D2D)
+private val BorderSubtle = Color(0xFF202A3E)
 private val TextPrimary = Color(0xFFF8FAFC)
 private val TextSecondary = Color(0xFF94A3B8)
 private val Emerald = Color(0xFF10B981)
@@ -90,6 +91,12 @@ enum class NavTab(val label: String, val icon: ImageVector) {
     FOCUS("Focus", Icons.Default.Timer),
     APPS("Apps", Icons.Default.Apps),
     STATS("Stats", Icons.Default.BarChart)
+}
+
+enum class ProtectionPreset(val label: String, val subtitle: String) {
+    TRACK("Track Only", "Count Shorts & Reels with Island"),
+    LIMIT("Limit Guard", "Count & auto-block at daily quota"),
+    STRICT("Strict Study", "Block selected apps & all Shorts/Reels")
 }
 
 class MainActivity : ComponentActivity() {
@@ -119,10 +126,8 @@ class MainActivity : ComponentActivity() {
 }
 
 fun isAccessibilityEnabled(context: Context): Boolean {
-    // 1. Direct live check from running service
     if (FocusAccessibilityService.isServiceRunning) return true
 
-    // 2. AccessibilityManager API check (works across Samsung/Vivo/Xiaomi/Pixel)
     try {
         val am = context.getSystemService(Context.ACCESSIBILITY_SERVICE) as AccessibilityManager
         val enabledList = am.getEnabledAccessibilityServiceList(AccessibilityServiceInfo.FEEDBACK_ALL_MASK)
@@ -138,7 +143,6 @@ fun isAccessibilityEnabled(context: Context): Boolean {
     } catch (_: Exception) {
     }
 
-    // 3. Settings.Secure fallback checking BOTH full and short ComponentName formats
     val comp = ComponentName(context, FocusAccessibilityService::class.java)
     val fullName = comp.flattenToString()
     val shortName = comp.flattenToShortString()
@@ -173,7 +177,7 @@ fun getInstalledApps(context: Context): List<AppItem> {
         }
         .map { app ->
             val iconBitmap = try {
-                pm.getApplicationIcon(app).toBitmap(width = 72, height = 72).asImageBitmap()
+                pm.getApplicationIcon(app).toBitmap(width = 76, height = 76).asImageBitmap()
             } catch (_: Exception) {
                 null
             }
@@ -193,6 +197,12 @@ fun FocusGuardApp() {
     val prefs = remember { PrefsManager(context) }
     val previewIsland = remember { DynamicIslandOverlay(context) }
 
+    val installedApps = remember {
+        val list = getInstalledApps(context)
+        prefs.ensureDefaultBlockedApps(list.map { it.packageName }.toSet())
+        list
+    }
+
     var currentTab by remember { mutableStateOf(NavTab.HOME) }
 
     var serviceEnabled by remember { mutableStateOf(isAccessibilityEnabled(context)) }
@@ -211,13 +221,21 @@ fun FocusGuardApp() {
     var blockedAttempts by remember { mutableStateOf(prefs.getBlockedAttemptsToday()) }
     var focusMinutesToday by remember { mutableStateOf(prefs.getTotalFocusMinutesToday()) }
     var sessionsToday by remember { mutableStateOf(prefs.getCompletedSessionsToday()) }
+    var focusScore by remember { mutableStateOf(prefs.calculateFocusScore()) }
     var weeklyStats by remember { mutableStateOf(prefs.getLast7DaysStats()) }
 
-    var selectedPresetMin by remember { mutableStateOf(25) }
-    var secondsLeft by remember { mutableStateOf(25 * 60) }
-    var timerRunning by remember { mutableStateOf(false) }
-
-    val installedApps = remember { getInstalledApps(context) }
+    // Wall-clock synced Focus Timer
+    var selectedPresetMin by remember { mutableStateOf(prefs.timerPresetMinutes) }
+    var timerRunning by remember { mutableStateOf(prefs.timerRunning) }
+    var secondsLeft by remember {
+        mutableStateOf(
+            if (prefs.timerRunning) {
+                ((prefs.timerEndTimeMs - System.currentTimeMillis()) / 1000L).toInt().coerceAtLeast(0)
+            } else {
+                prefs.timerRemainingSecPaused
+            }
+        )
+    }
 
     fun refreshAllState() {
         serviceEnabled = isAccessibilityEnabled(context)
@@ -227,10 +245,28 @@ fun FocusGuardApp() {
         blockedAttempts = prefs.getBlockedAttemptsToday()
         focusMinutesToday = prefs.getTotalFocusMinutesToday()
         sessionsToday = prefs.getCompletedSessionsToday()
+        focusScore = prefs.calculateFocusScore()
         weeklyStats = prefs.getLast7DaysStats()
+
+        // Sync wall-clock timer on resume
+        if (prefs.timerRunning) {
+            val remaining = ((prefs.timerEndTimeMs - System.currentTimeMillis()) / 1000L).toInt()
+            if (remaining <= 0) {
+                prefs.timerRunning = false
+                timerRunning = false
+                secondsLeft = prefs.timerPresetMinutes * 60
+                prefs.timerRemainingSecPaused = secondsLeft
+                prefs.addFocusMinutes(prefs.timerPresetMinutes)
+                focusMinutesToday = prefs.getTotalFocusMinutesToday()
+                sessionsToday = prefs.getCompletedSessionsToday()
+                focusScore = prefs.calculateFocusScore()
+                weeklyStats = prefs.getLast7DaysStats()
+            } else {
+                secondsLeft = remaining
+            }
+        }
     }
 
-    // Refresh immediately when returning from Android Settings
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
@@ -243,7 +279,6 @@ fun FocusGuardApp() {
         }
     }
 
-    // Periodic live refresh
     LaunchedEffect(Unit) {
         while (true) {
             refreshAllState()
@@ -251,26 +286,40 @@ fun FocusGuardApp() {
         }
     }
 
+    // Accurate 1-second timer tick using wall-clock end time
     LaunchedEffect(timerRunning) {
-        while (timerRunning && secondsLeft > 0) {
-            delay(1000L)
-            secondsLeft--
-            if (secondsLeft == 0) {
+        while (timerRunning) {
+            val remaining = ((prefs.timerEndTimeMs - System.currentTimeMillis()) / 1000L).toInt()
+            if (remaining <= 0) {
                 timerRunning = false
+                prefs.timerRunning = false
+                secondsLeft = selectedPresetMin * 60
+                prefs.timerRemainingSecPaused = secondsLeft
                 prefs.addFocusMinutes(selectedPresetMin)
                 refreshAllState()
                 if (overlayEnabled && dynamicIslandOn) {
                     previewIsland.showAlert("Focus Complete! +${selectedPresetMin}m", "#10B981", 3200L)
                 }
+                break
+            } else {
+                secondsLeft = remaining
             }
+            delay(500L)
         }
+    }
+
+    val activePreset = when {
+        studyMode -> ProtectionPreset.STRICT
+        !blockShortsReels && dailyLimit > 0 && autoBlockAtLimit -> ProtectionPreset.LIMIT
+        !blockShortsReels -> ProtectionPreset.TRACK
+        else -> ProtectionPreset.STRICT
     }
 
     Scaffold(
         containerColor = BgObsidian,
         bottomBar = {
             NavigationBar(
-                containerColor = Color(0xFF0A0D14),
+                containerColor = Color(0xFF090C13),
                 tonalElevation = 0.dp
             ) {
                 NavTab.entries.forEach { tab ->
@@ -279,10 +328,7 @@ fun FocusGuardApp() {
                         selected = selected,
                         onClick = { currentTab = tab },
                         icon = {
-                            Icon(
-                                imageVector = tab.icon,
-                                contentDescription = tab.label
-                            )
+                            Icon(imageVector = tab.icon, contentDescription = tab.label)
                         },
                         label = {
                             Text(
@@ -296,7 +342,7 @@ fun FocusGuardApp() {
                             selectedTextColor = Emerald,
                             unselectedIconColor = TextSecondary,
                             unselectedTextColor = TextSecondary,
-                            indicatorColor = Color(0xFF102820)
+                            indicatorColor = Color(0xFF0E2920)
                         )
                     )
                 }
@@ -312,6 +358,7 @@ fun FocusGuardApp() {
                 NavTab.HOME -> HomeTab(
                     serviceEnabled = serviceEnabled,
                     overlayEnabled = overlayEnabled,
+                    activePreset = activePreset,
                     studyMode = studyMode,
                     blockShortsReels = blockShortsReels,
                     dynamicIslandOn = dynamicIslandOn,
@@ -321,6 +368,7 @@ fun FocusGuardApp() {
                     reelsCount = reelsCount,
                     blockedAttempts = blockedAttempts,
                     focusMinutesToday = focusMinutesToday,
+                    focusScore = focusScore,
                     onRequestAccessibility = {
                         context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
                     },
@@ -330,6 +378,34 @@ fun FocusGuardApp() {
                             Uri.parse("package:${context.packageName}")
                         )
                         context.startActivity(intent)
+                    },
+                    onSelectPreset = { preset ->
+                        when (preset) {
+                            ProtectionPreset.TRACK -> {
+                                studyMode = false
+                                blockShortsReels = false
+                                autoBlockAtLimit = false
+                                prefs.isStudyModeActive = false
+                                prefs.blockShortsReels = false
+                                prefs.autoBlockAtLimit = false
+                            }
+                            ProtectionPreset.LIMIT -> {
+                                studyMode = false
+                                blockShortsReels = false
+                                if (dailyLimit == 0) {
+                                    dailyLimit = 20
+                                    prefs.dailyReelLimit = 20
+                                }
+                                autoBlockAtLimit = true
+                                prefs.isStudyModeActive = false
+                                prefs.blockShortsReels = false
+                                prefs.autoBlockAtLimit = true
+                            }
+                            ProtectionPreset.STRICT -> {
+                                studyMode = true
+                                prefs.isStudyModeActive = true
+                            }
+                        }
                     },
                     onToggleStudyMode = {
                         studyMode = it
@@ -346,6 +422,7 @@ fun FocusGuardApp() {
                     onChangeDailyLimit = {
                         dailyLimit = it
                         prefs.dailyReelLimit = it
+                        focusScore = prefs.calculateFocusScore()
                     },
                     onToggleAutoBlockLimit = {
                         autoBlockAtLimit = it
@@ -355,10 +432,11 @@ fun FocusGuardApp() {
                         if (overlayEnabled) {
                             previewIsland.showCounter(
                                 platform = "Reels",
-                                platformCount = maxOf(reelsCount, 3),
-                                totalCount = maxOf(shortsCount + reelsCount, 5),
+                                platformCount = maxOf(reelsCount, 1),
+                                totalCount = maxOf(shortsCount + reelsCount, 1),
                                 dailyLimit = dailyLimit,
-                                accentColorHex = "#D946EF"
+                                accentColorHex = "#D946EF",
+                                autoHideAfterMs = 3500L
                             )
                         } else {
                             val intent = Intent(
@@ -379,20 +457,36 @@ fun FocusGuardApp() {
                     sessionsToday = sessionsToday,
                     onSelectPreset = { mins ->
                         timerRunning = false
+                        prefs.timerRunning = false
                         selectedPresetMin = mins
+                        prefs.timerPresetMinutes = mins
                         secondsLeft = mins * 60
+                        prefs.timerRemainingSecPaused = secondsLeft
                     },
                     onToggleRun = {
-                        val next = !timerRunning
-                        timerRunning = next
-                        if (next && autoStudyOnTimer) {
-                            studyMode = true
-                            prefs.isStudyModeActive = true
+                        if (!timerRunning) {
+                            val startSec = if (secondsLeft <= 0) selectedPresetMin * 60 else secondsLeft
+                            prefs.timerEndTimeMs = System.currentTimeMillis() + (startSec * 1000L)
+                            prefs.timerRunning = true
+                            timerRunning = true
+                            if (autoStudyOnTimer) {
+                                studyMode = true
+                                prefs.isStudyModeActive = true
+                            }
+                        } else {
+                            val remaining = ((prefs.timerEndTimeMs - System.currentTimeMillis()) / 1000L)
+                                .toInt().coerceAtLeast(0)
+                            secondsLeft = remaining
+                            prefs.timerRemainingSecPaused = remaining
+                            prefs.timerRunning = false
+                            timerRunning = false
                         }
                     },
                     onReset = {
                         timerRunning = false
+                        prefs.timerRunning = false
                         secondsLeft = selectedPresetMin * 60
+                        prefs.timerRemainingSecPaused = secondsLeft
                     },
                     onToggleAutoStudy = {
                         autoStudyOnTimer = it
@@ -416,6 +510,7 @@ fun FocusGuardApp() {
                     reelsCount = reelsCount,
                     blockedAttempts = blockedAttempts,
                     focusMinutesToday = focusMinutesToday,
+                    focusScore = focusScore,
                     weeklyStats = weeklyStats,
                     onResetToday = {
                         prefs.resetTodayCounts()
@@ -431,6 +526,7 @@ fun FocusGuardApp() {
 fun HomeTab(
     serviceEnabled: Boolean,
     overlayEnabled: Boolean,
+    activePreset: ProtectionPreset,
     studyMode: Boolean,
     blockShortsReels: Boolean,
     dynamicIslandOn: Boolean,
@@ -440,8 +536,10 @@ fun HomeTab(
     reelsCount: Int,
     blockedAttempts: Int,
     focusMinutesToday: Int,
+    focusScore: Int,
     onRequestAccessibility: () -> Unit,
     onRequestOverlay: () -> Unit,
+    onSelectPreset: (ProtectionPreset) -> Unit,
     onToggleStudyMode: (Boolean) -> Unit,
     onToggleBlockShorts: (Boolean) -> Unit,
     onToggleDynamicIsland: (Boolean) -> Unit,
@@ -457,15 +555,20 @@ fun HomeTab(
         animationSpec = tween(300),
         label = "studyBorder"
     )
+    val scoreColor = when {
+        focusScore >= 75 -> Emerald
+        focusScore >= 45 -> Amber
+        else -> Rose
+    }
 
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
             .padding(horizontal = 16.dp),
-        contentPadding = PaddingValues(top = 16.dp, bottom = 24.dp),
+        contentPadding = PaddingValues(top = 16.dp, bottom = 26.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        // Premium Header
+        // Header with Focus Score Badge
         item {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -478,57 +581,110 @@ fun HomeTab(
                         fontSize = 27.sp,
                         fontWeight = FontWeight.ExtraBold,
                         color = TextPrimary,
-                        letterSpacing = (-0.5).sp
+                        letterSpacing = (-0.6).sp
                     )
                     Text(
-                        text = if (studyMode) "Strict Study Shield is Active" else "Beat endless scrolling. Stay sharp.",
+                        text = if (studyMode) "Strict Study Shield Active" else "Mindful Scrolling & Deep Focus",
                         fontSize = 13.sp,
                         color = if (studyMode) Emerald else TextSecondary
                     )
                 }
-                val allGood = serviceEnabled && overlayEnabled
-                Box(
+
+                // Live Focus Score Pill
+                Row(
                     modifier = Modifier
                         .clip(RoundedCornerShape(50))
-                        .background(if (allGood) Color(0xFF0A2B20) else Color(0xFF2B1217))
-                        .border(1.dp, if (allGood) Emerald else Rose, RoundedCornerShape(50))
-                        .padding(horizontal = 12.dp, vertical = 6.dp)
+                        .background(SurfaceCard)
+                        .border(1.dp, scoreColor.copy(alpha = 0.55f), RoundedCornerShape(50))
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
+                    Box(
+                        modifier = Modifier
+                            .size(8.dp)
+                            .clip(CircleShape)
+                            .background(scoreColor)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
                     Text(
-                        text = if (allGood) "● Protected" else "● Setup Needed",
-                        fontSize = 12.sp,
+                        text = "Score $focusScore",
+                        fontSize = 12.5.sp,
                         fontWeight = FontWeight.Bold,
-                        color = if (allGood) Emerald else Rose
+                        color = scoreColor
                     )
                 }
             }
         }
 
-        // Permission Banners (auto-hide immediately once enabled)
-        if (!serviceEnabled) {
-            item {
-                PermissionBanner(
-                    title = "Enable Accessibility Blocker",
-                    subtitle = "Tap to turn ON FocusGuard Blocker & Island",
-                    icon = Icons.Default.Warning,
-                    accent = Rose,
-                    onClick = onRequestAccessibility
+        // Compact Permission Status Strip (always clear, never misleading)
+        item {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                StatusChip(
+                    label = if (serviceEnabled) "Accessibility ON" else "Enable Accessibility",
+                    active = serviceEnabled,
+                    onClick = onRequestAccessibility,
+                    modifier = Modifier.weight(1f)
                 )
-            }
-        }
-        if (!overlayEnabled) {
-            item {
-                PermissionBanner(
-                    title = "Enable Dynamic Island Overlay",
-                    subtitle = "Allow 'Display over other apps' for live counter pill",
-                    icon = Icons.Default.Layers,
-                    accent = Amber,
-                    onClick = onRequestOverlay
+                StatusChip(
+                    label = if (overlayEnabled) "Island Overlay ON" else "Enable Overlay",
+                    active = overlayEnabled,
+                    onClick = onRequestOverlay,
+                    modifier = Modifier.weight(1f)
                 )
             }
         }
 
-        // Hero Strict Study Mode Card with Gradient
+        // Quick Protection Mode Selector (Eliminates toggle confusion)
+        item {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = "Protection Mode",
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = TextSecondary
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    ProtectionPreset.entries.forEach { preset ->
+                        val isSelected = activePreset == preset
+                        val accent = when (preset) {
+                            ProtectionPreset.TRACK -> CyanGlow
+                            ProtectionPreset.LIMIT -> Amber
+                            ProtectionPreset.STRICT -> Emerald
+                        }
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(if (isSelected) accent.copy(alpha = 0.16f) else SurfaceCard)
+                                .border(
+                                    1.2.dp,
+                                    if (isSelected) accent else BorderSubtle,
+                                    RoundedCornerShape(14.dp)
+                                )
+                                .clickable { onSelectPreset(preset) }
+                                .padding(vertical = 11.dp, horizontal = 8.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = preset.label,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = if (isSelected) accent else TextSecondary,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Hero Strict Study Mode Card
         item {
             Card(
                 shape = RoundedCornerShape(22.dp),
@@ -542,9 +698,9 @@ fun HomeTab(
                         .background(
                             Brush.linearGradient(
                                 colors = if (studyMode) {
-                                    listOf(Color(0xFF0B2E23), Color(0xFF101928))
+                                    listOf(Color(0xFF0A2E22), Color(0xFF0E1624))
                                 } else {
-                                    listOf(Color(0xFF121826), Color(0xFF0D111C))
+                                    listOf(Color(0xFF111827), Color(0xFF0B101A))
                                 }
                             )
                         )
@@ -563,9 +719,7 @@ fun HomeTab(
                                 modifier = Modifier
                                     .size(48.dp)
                                     .clip(RoundedCornerShape(15.dp))
-                                    .background(
-                                        if (studyMode) Emerald.copy(alpha = 0.22f) else SurfaceElevated
-                                    )
+                                    .background(if (studyMode) Emerald.copy(alpha = 0.2f) else SurfaceElevated)
                                     .border(
                                         1.dp,
                                         if (studyMode) Emerald.copy(alpha = 0.5f) else BorderSubtle,
@@ -584,12 +738,12 @@ fun HomeTab(
                             Column {
                                 Text(
                                     text = "Strict Study Mode",
-                                    fontSize = 17.5.sp,
+                                    fontSize = 17.sp,
                                     fontWeight = FontWeight.Bold,
                                     color = TextPrimary
                                 )
                                 Text(
-                                    text = if (studyMode) "Blocking selected apps & Shorts/Reels" else "Lock all distracting apps with 1 tap",
+                                    text = if (studyMode) "Selected apps & Shorts/Reels blocked" else "Lock all distracting apps with 1 tap",
                                     fontSize = 12.sp,
                                     color = TextSecondary
                                 )
@@ -621,7 +775,7 @@ fun HomeTab(
             }
         }
 
-        // Dynamic Island Control & Live Preview Card
+        // Dynamic Island Live Preview & Control Card
         item {
             Card(
                 shape = RoundedCornerShape(20.dp),
@@ -643,7 +797,7 @@ fun HomeTab(
                                 color = TextPrimary
                             )
                             Text(
-                                text = "Shows live Shorts/Reels watched on top",
+                                text = "Live pill while scrolling Shorts & Reels",
                                 fontSize = 12.sp,
                                 color = TextSecondary
                             )
@@ -660,9 +814,9 @@ fun HomeTab(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(16.dp))
-                            .background(Color(0xFF070A10))
+                            .background(Color(0xFF06090F))
                             .border(1.dp, Color(0xFF1A2234), RoundedCornerShape(16.dp))
-                            .padding(vertical = 12.dp, horizontal = 12.dp),
+                            .padding(vertical = 11.dp, horizontal = 12.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
@@ -691,7 +845,7 @@ fun HomeTab(
                             Box(
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(50))
-                                    .background(Color(0xFF182235))
+                                    .background(Color(0xFF162133))
                                     .padding(horizontal = 8.dp, vertical = 2.dp)
                             ) {
                                 Text(
@@ -704,14 +858,14 @@ fun HomeTab(
                         }
 
                         TextButton(onClick = onTestIsland) {
-                            Text("Test Pill", color = CyanGlow, fontWeight = FontWeight.Bold)
+                            Text("Test (3s)", color = CyanGlow, fontWeight = FontWeight.Bold)
                         }
                     }
                 }
             }
         }
 
-        // Shorts & Reels Blocker + Daily Quota Card
+        // Shorts & Reels Quota & Auto-Block Card
         item {
             Card(
                 shape = RoundedCornerShape(20.dp),
@@ -808,6 +962,42 @@ fun HomeTab(
 }
 
 @Composable
+fun StatusChip(
+    label: String,
+    active: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val accent = if (active) Emerald else Rose
+    Row(
+        modifier = modifier
+            .clip(RoundedCornerShape(14.dp))
+            .background(accent.copy(alpha = 0.12f))
+            .border(1.dp, accent.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.Center
+    ) {
+        Icon(
+            imageVector = if (active) Icons.Default.CheckCircle else Icons.Default.Warning,
+            contentDescription = null,
+            tint = accent,
+            modifier = Modifier.size(16.dp)
+        )
+        Spacer(modifier = Modifier.width(6.dp))
+        Text(
+            text = label,
+            fontSize = 11.5.sp,
+            fontWeight = FontWeight.Bold,
+            color = if (active) Emerald else TextPrimary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+@Composable
 fun FocusTab(
     selectedPresetMin: Int,
     secondsLeft: Int,
@@ -821,8 +1011,8 @@ fun FocusTab(
     onToggleAutoStudy: (Boolean) -> Unit
 ) {
     val totalSeconds = (selectedPresetMin * 60).coerceAtLeast(1)
-    val progress = secondsLeft.toFloat() / totalSeconds.toFloat()
-    val animatedSweep by animateFloatAsState(targetValue = progress * 360f, animationSpec = tween(400), label = "sweep")
+    val progress = (secondsLeft.toFloat() / totalSeconds.toFloat()).coerceIn(0f, 1f)
+    val animatedSweep by animateFloatAsState(targetValue = progress * 360f, animationSpec = tween(350), label = "sweep")
     val mins = secondsLeft / 60
     val secs = secondsLeft % 60
 
@@ -885,11 +1075,11 @@ fun FocusTab(
                     color = TextPrimary
                 )
                 Text(
-                    text = if (timerRunning) "STAY FOCUSED" else "READY TO STUDY",
-                    fontSize = 12.sp,
+                    text = if (timerRunning) "RUNNING IN BACKGROUND" else "READY TO STUDY",
+                    fontSize = 11.sp,
                     fontWeight = FontWeight.Bold,
                     color = if (timerRunning) Emerald else TextSecondary,
-                    letterSpacing = 1.6.sp
+                    letterSpacing = 1.4.sp
                 )
             }
         }
@@ -928,7 +1118,7 @@ fun FocusTab(
                 colors = ButtonDefaults.buttonColors(containerColor = if (timerRunning) Amber else Emerald),
                 modifier = Modifier
                     .height(54.dp)
-                    .width(166.dp)
+                    .width(168.dp)
             ) {
                 Icon(
                     imageVector = if (timerRunning) Icons.Default.Pause else Icons.Default.PlayArrow,
@@ -990,6 +1180,11 @@ fun AppsTab(
     var searchQuery by remember { mutableStateOf("") }
     var showBlockedOnly by remember { mutableStateOf(false) }
 
+    val installedPkgSet = remember(installedApps) { installedApps.map { it.packageName }.toSet() }
+    val activeBlockedCount = remember(blockedApps, installedPkgSet) {
+        blockedApps.count { installedPkgSet.contains(it) }
+    }
+
     val filtered = remember(installedApps, searchQuery, showBlockedOnly, blockedApps) {
         installedApps.filter { app ->
             val matchesQuery = searchQuery.isBlank() ||
@@ -1012,7 +1207,7 @@ fun AppsTab(
             color = TextPrimary
         )
         Text(
-            text = "${blockedApps.size} apps selected for Strict Study Mode",
+            text = "$activeBlockedCount apps selected for Strict Study Mode",
             fontSize = 13.sp,
             color = TextSecondary
         )
@@ -1041,7 +1236,7 @@ fun AppsTab(
 
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             FilterPill("All Apps (${installedApps.size})", !showBlockedOnly) { showBlockedOnly = false }
-            FilterPill("Blocked (${blockedApps.size})", showBlockedOnly) { showBlockedOnly = true }
+            FilterPill("Blocked ($activeBlockedCount)", showBlockedOnly) { showBlockedOnly = true }
         }
 
         Spacer(modifier = Modifier.height(12.dp))
@@ -1122,10 +1317,14 @@ fun StatsTab(
     reelsCount: Int,
     blockedAttempts: Int,
     focusMinutesToday: Int,
+    focusScore: Int,
     weeklyStats: List<DailyStat>,
     onResetToday: () -> Unit
 ) {
     var showConfirmReset by remember { mutableStateOf(false) }
+    var selectedDayIndex by remember { mutableStateOf(weeklyStats.lastIndex.coerceAtLeast(0)) }
+
+    val inspectedDay = weeklyStats.getOrNull(selectedDayIndex)
 
     if (showConfirmReset) {
         AlertDialog(
@@ -1164,7 +1363,7 @@ fun StatsTab(
             ) {
                 Column {
                     Text("Digital Wellbeing", fontSize = 24.sp, fontWeight = FontWeight.ExtraBold, color = TextPrimary)
-                    Text("Your 7-day Shorts & Reels activity", fontSize = 13.sp, color = TextSecondary)
+                    Text("Tap any bar to inspect daily activity", fontSize = 13.sp, color = TextSecondary)
                 }
                 IconButton(onClick = { showConfirmReset = true }) {
                     Icon(Icons.Default.Refresh, contentDescription = "Reset today", tint = TextSecondary)
@@ -1172,6 +1371,7 @@ fun StatsTab(
             }
         }
 
+        // Interactive 7-Day Bar Chart
         item {
             val maxTotal = (weeklyStats.maxOfOrNull { it.shorts + it.reels } ?: 1).coerceAtLeast(5)
             Card(
@@ -1201,27 +1401,33 @@ fun StatsTab(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.Bottom
                     ) {
-                        weeklyStats.forEach { day ->
+                        weeklyStats.forEachIndexed { idx, day ->
                             val total = day.shorts + day.reels
-                            val barHeightFraction = (total.toFloat() / maxTotal.toFloat()).coerceIn(0.05f, 1f)
+                            val barHeightFraction = (total.toFloat() / maxTotal.toFloat()).coerceIn(0.06f, 1f)
                             val shortsFraction = if (total > 0) day.shorts.toFloat() / total.toFloat() else 0.5f
+                            val isSelected = idx == selectedDayIndex
 
                             Column(
                                 horizontalAlignment = Alignment.CenterHorizontally,
                                 verticalArrangement = Arrangement.Bottom,
-                                modifier = Modifier.weight(1f)
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(if (isSelected) SurfaceElevated.copy(alpha = 0.7f) else Color.Transparent)
+                                    .clickable { selectedDayIndex = idx }
+                                    .padding(vertical = 4.dp)
                             ) {
                                 Text(
                                     text = total.toString(),
                                     fontSize = 11.sp,
-                                    color = if (total > 0) TextPrimary else TextSecondary,
-                                    fontWeight = FontWeight.SemiBold
+                                    color = if (isSelected || total > 0) TextPrimary else TextSecondary,
+                                    fontWeight = FontWeight.Bold
                                 )
                                 Spacer(modifier = Modifier.height(4.dp))
                                 Column(
                                     modifier = Modifier
                                         .width(20.dp)
-                                        .height((108f * barHeightFraction).dp)
+                                        .height((102f * barHeightFraction).dp)
                                         .clip(RoundedCornerShape(topStart = 7.dp, topEnd = 7.dp))
                                 ) {
                                     if (total == 0) {
@@ -1253,8 +1459,8 @@ fun StatsTab(
                                 Text(
                                     text = day.dayLabel.take(3),
                                     fontSize = 11.sp,
-                                    color = if (day.dayLabel == "Today") Emerald else TextSecondary,
-                                    fontWeight = if (day.dayLabel == "Today") FontWeight.Bold else FontWeight.Normal
+                                    color = if (isSelected) Emerald else TextSecondary,
+                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal
                                 )
                             }
                         }
@@ -1263,7 +1469,18 @@ fun StatsTab(
             }
         }
 
+        // Selected Day Breakdown Card
         item {
+            val title = if (inspectedDay == null || inspectedDay.dayLabel == "Today") {
+                "Today's Breakdown"
+            } else {
+                "${inspectedDay.dayLabel} (${inspectedDay.dateKey})"
+            }
+            val sCount = inspectedDay?.shorts ?: shortsCount
+            val rCount = inspectedDay?.reels ?: reelsCount
+            val bCount = inspectedDay?.blocked ?: blockedAttempts
+            val fMin = inspectedDay?.focusMinutes ?: focusMinutesToday
+
             Card(
                 shape = RoundedCornerShape(20.dp),
                 colors = CardDefaults.cardColors(containerColor = SurfaceCard),
@@ -1271,44 +1488,22 @@ fun StatsTab(
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Text("Today's Breakdown", fontWeight = FontWeight.Bold, color = TextPrimary, fontSize = 16.sp)
-                    StatRow("YouTube Shorts Watched", "$shortsCount videos", Rose)
-                    StatRow("Instagram Reels Watched", "$reelsCount videos", Purple)
-                    StatRow("Distractions Blocked", "$blockedAttempts times", Indigo)
-                    StatRow("Deep Focus Completed", "$focusMinutesToday mins", Emerald)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(title, fontWeight = FontWeight.Bold, color = TextPrimary, fontSize = 16.sp)
+                        if (inspectedDay == null || inspectedDay.dayLabel == "Today") {
+                            Text("Focus Score: $focusScore/100", color = Emerald, fontWeight = FontWeight.Bold, fontSize = 12.5.sp)
+                        }
+                    }
+                    StatRow("YouTube Shorts Watched", "$sCount videos", Rose)
+                    StatRow("Instagram Reels Watched", "$rCount videos", Purple)
+                    StatRow("Distractions Blocked", "$bCount times", Indigo)
+                    StatRow("Deep Focus Completed", "$fMin mins", Emerald)
                 }
             }
-        }
-    }
-}
-
-@Composable
-fun PermissionBanner(
-    title: String,
-    subtitle: String,
-    icon: ImageVector,
-    accent: Color,
-    onClick: () -> Unit
-) {
-    Card(
-        shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(containerColor = accent.copy(alpha = 0.14f)),
-        border = BorderStroke(1.dp, accent.copy(alpha = 0.5f)),
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onClick)
-    ) {
-        Row(
-            modifier = Modifier.padding(14.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Icon(icon, contentDescription = null, tint = accent, modifier = Modifier.size(24.dp))
-            Spacer(modifier = Modifier.width(12.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Text(title, fontWeight = FontWeight.Bold, color = TextPrimary, fontSize = 14.sp)
-                Text(subtitle, color = TextSecondary, fontSize = 12.sp)
-            }
-            Text("Fix", color = accent, fontWeight = FontWeight.Bold, fontSize = 13.sp)
         }
     }
 }

@@ -7,6 +7,7 @@ import java.util.Calendar
 import java.util.Locale
 
 data class DailyStat(
+    val dateKey: String,
     val dayLabel: String,
     val shorts: Int,
     val reels: Int,
@@ -16,7 +17,7 @@ data class DailyStat(
 
 class PrefsManager(context: Context) {
     private val prefs: SharedPreferences =
-        context.getSharedPreferences("focusguard_prefs_v3", Context.MODE_PRIVATE)
+        context.getSharedPreferences("focusguard_prefs_v4", Context.MODE_PRIVATE)
 
     private fun dateKey(offsetDays: Int = 0): String {
         val cal = Calendar.getInstance()
@@ -43,8 +44,8 @@ class PrefsManager(context: Context) {
         set(value) = prefs.edit().putBoolean("dynamic_island_enabled", value).apply()
 
     var dailyReelLimit: Int
-        get() = prefs.getInt("daily_reel_limit", 20)
-        set(value) = prefs.edit().putInt("daily_reel_limit", value).apply()
+        get() = prefs.getInt("daily_reel_limit", 20) // 0 = Unlimited
+        set(value) = prefs.edit().putInt("daily_reel_limit", value.coerceIn(0, 100)).apply()
 
     var autoBlockAtLimit: Boolean
         get() = prefs.getBoolean("auto_block_at_limit", true)
@@ -54,19 +55,51 @@ class PrefsManager(context: Context) {
         get() = prefs.getBoolean("auto_study_on_timer", true)
         set(value) = prefs.edit().putBoolean("auto_study_on_timer", value).apply()
 
+    // Wall-clock persisted Pomodoro timer so minimizing the app never loses time
+    var timerRunning: Boolean
+        get() = prefs.getBoolean("timer_running", false)
+        set(value) = prefs.edit().putBoolean("timer_running", value).apply()
+
+    var timerEndTimeMs: Long
+        get() = prefs.getLong("timer_end_time_ms", 0L)
+        set(value) = prefs.edit().putLong("timer_end_time_ms", value).apply()
+
+    var timerPresetMinutes: Int
+        get() = prefs.getInt("timer_preset_min", 25)
+        set(value) = prefs.edit().putInt("timer_preset_min", value).apply()
+
+    var timerRemainingSecPaused: Int
+        get() = prefs.getInt("timer_paused_sec", 25 * 60)
+        set(value) = prefs.edit().putInt("timer_paused_sec", value).apply()
+
+    var blockedAppsInitialized: Boolean
+        get() = prefs.getBoolean("blocked_apps_init", false)
+        set(value) = prefs.edit().putBoolean("blocked_apps_init", value).apply()
+
     var blockedApps: Set<String>
-        get() = prefs.getStringSet(
-            "blocked_apps",
-            setOf(
+        get() = prefs.getStringSet("blocked_apps", emptySet())?.toSet() ?: emptySet()
+        set(value) = prefs.edit().putStringSet("blocked_apps", value.toSet()).apply()
+
+    fun ensureDefaultBlockedApps(installedPackages: Set<String>) {
+        if (!blockedAppsInitialized) {
+            val defaults = setOf(
                 "com.instagram.android",
                 "com.google.android.youtube",
                 "com.snapchat.android",
                 "com.facebook.katana",
                 "com.twitter.android",
                 "com.zhiliaoapp.musically"
-            )
-        )?.toSet() ?: emptySet()
-        set(value) = prefs.edit().putStringSet("blocked_apps", value.toSet()).apply()
+            ).intersect(installedPackages)
+            blockedApps = defaults
+            blockedAppsInitialized = true
+        } else {
+            // Keep blockedApps strictly synced with currently installed packages (zero count mismatch)
+            val cleaned = blockedApps.intersect(installedPackages)
+            if (cleaned.size != blockedApps.size) {
+                blockedApps = cleaned
+            }
+        }
+    }
 
     fun getTodayShortsCount(): Int = prefs.getInt("shorts_${dateKey()}", 0)
 
@@ -110,12 +143,37 @@ class PrefsManager(context: Context) {
 
     fun getCompletedSessionsToday(): Int = prefs.getInt("focus_sessions_${dateKey()}", 0)
 
+    fun calculateFocusScore(): Int {
+        var score = 70
+        val focusMin = getTotalFocusMinutesToday()
+        val totalShortsReels = getTodayTotalShortVideos()
+        val limit = dailyReelLimit
+
+        // Reward focus time (+1 per 2 mins, up to +30)
+        score += (focusMin / 2).coerceAtMost(30)
+
+        // Penalize heavy scrolling
+        if (limit > 0) {
+            val ratio = totalShortsReels.toFloat() / limit.toFloat()
+            if (ratio > 1f) {
+                score -= (25 + ((totalShortsReels - limit) * 2)).coerceAtMost(55)
+            } else {
+                score -= (ratio * 20f).toInt()
+            }
+        } else {
+            score -= (totalShortsReels / 2).coerceAtMost(40)
+        }
+
+        return score.coerceIn(10, 100)
+    }
+
     fun getLast7DaysStats(): List<DailyStat> {
         val list = mutableListOf<DailyStat>()
         for (offset in -6..0) {
             val k = dateKey(offset)
             list.add(
                 DailyStat(
+                    dateKey = k,
                     dayLabel = if (offset == 0) "Today" else dayLabel(offset),
                     shorts = prefs.getInt("shorts_$k", 0),
                     reels = prefs.getInt("reels_$k", 0),

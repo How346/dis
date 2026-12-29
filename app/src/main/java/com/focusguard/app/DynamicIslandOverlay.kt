@@ -46,7 +46,8 @@ class DynamicIslandOverlay(private val context: Context) {
         platformCount: Int,
         totalCount: Int,
         dailyLimit: Int,
-        accentColorHex: String
+        accentColorHex: String,
+        autoHideAfterMs: Long = 0L
     ) {
         if (!Settings.canDrawOverlays(context)) return
 
@@ -58,19 +59,19 @@ class DynamicIslandOverlay(private val context: Context) {
 
             val ratio = if (dailyLimit > 0) totalCount.toFloat() / dailyLimit.toFloat() else 0f
             val borderColor = when {
-                dailyLimit > 0 && totalCount >= dailyLimit -> Color.parseColor("#EF4444")
+                dailyLimit > 0 && totalCount >= dailyLimit -> Color.parseColor("#F43F5E")
                 dailyLimit > 0 && ratio >= 0.7f -> Color.parseColor("#F59E0B")
-                else -> Color.parseColor("#2B3548")
+                else -> Color.parseColor("#2A3548")
             }
 
             val badgeBgColor = when {
                 dailyLimit > 0 && totalCount >= dailyLimit -> Color.parseColor("#45101A")
                 dailyLimit > 0 && ratio >= 0.7f -> Color.parseColor("#3E2B0A")
-                else -> Color.parseColor("#182235")
+                else -> Color.parseColor("#162133")
             }
 
             val badgeTextColor = when {
-                dailyLimit > 0 && totalCount >= dailyLimit -> Color.parseColor("#FCA5A5")
+                dailyLimit > 0 && totalCount >= dailyLimit -> Color.parseColor("#FDA4AF")
                 dailyLimit > 0 && ratio >= 0.7f -> Color.parseColor("#FCD34D")
                 else -> Color.parseColor("#34D399")
             }
@@ -78,7 +79,7 @@ class DynamicIslandOverlay(private val context: Context) {
             updatePillBackground(borderColor)
             updateDotColor(Color.parseColor(accentColorHex))
 
-            titleText?.text = "$platform"
+            titleText?.text = platform
             badgeText?.text = if (dailyLimit > 0) {
                 "$platformCount watched  •  $totalCount/$dailyLimit"
             } else {
@@ -88,6 +89,10 @@ class DynamicIslandOverlay(private val context: Context) {
             updateBadgeBackground(badgeBgColor)
 
             attachOrPulse()
+
+            if (autoHideAfterMs > 0L) {
+                mainHandler.postDelayed(autoHideRunnable, autoHideAfterMs)
+            }
         }
     }
 
@@ -126,7 +131,7 @@ class DynamicIslandOverlay(private val context: Context) {
                 .alpha(0f)
                 .scaleX(0.84f)
                 .scaleY(0.84f)
-                .setDuration(170L)
+                .setDuration(160L)
                 .withEndAction {
                     if (isHiding) {
                         try {
@@ -151,7 +156,7 @@ class DynamicIslandOverlay(private val context: Context) {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(14), dp(8), dp(12), dp(8))
-            elevation = dp(14).toFloat()
+            elevation = dp(16).toFloat()
             setOnClickListener {
                 try {
                     val intent = Intent(context, MainActivity::class.java).apply {
@@ -253,7 +258,7 @@ class DynamicIslandOverlay(private val context: Context) {
                     .alpha(1f)
                     .scaleX(1f)
                     .scaleY(1f)
-                    .setDuration(240L)
+                    .setDuration(230L)
                     .setInterpolator(OvershootInterpolator(1.2f))
                     .start()
             } catch (_: Exception) {

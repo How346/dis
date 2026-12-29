@@ -42,6 +42,10 @@ class FocusAccessibilityService : AccessibilityService() {
         if (!::island.isInitialized) island = DynamicIslandOverlay(this)
 
         val packageName = event.packageName?.toString() ?: return
+
+        // Ignore SystemUI (notification shade / volume / keyboard) so pill doesn't flicker
+        if (packageName == "com.android.systemui") return
+
         if (packageName == this.packageName) {
             if (currentlyInShortFeed) {
                 currentlyInShortFeed = false
@@ -53,7 +57,7 @@ class FocusAccessibilityService : AccessibilityService() {
 
         val now = System.currentTimeMillis()
 
-        // 1. Strict Study Mode: block selected distracting apps completely
+        // 1. Strict Study Mode: block selected distracting apps immediately
         if (prefs.isStudyModeActive && prefs.blockedApps.contains(packageName)) {
             if (currentlyInShortFeed) {
                 currentlyInShortFeed = false
@@ -70,7 +74,7 @@ class FocusAccessibilityService : AccessibilityService() {
             return
         }
 
-        // 2. Check YouTube & Instagram
+        // 2. YouTube Shorts & Instagram Reels Detection
         val isYouTube = packageName == "com.google.android.youtube"
         val isInstagram = packageName == "com.instagram.android"
 
@@ -83,9 +87,8 @@ class FocusAccessibilityService : AccessibilityService() {
             return
         }
 
-        // Throttle heavy tree scans slightly on rapid content changes
         val isScrollEvent = event.eventType == AccessibilityEvent.TYPE_VIEW_SCROLLED
-        if (!isScrollEvent && now - lastScanTimeMs < 220L) return
+        if (!isScrollEvent && now - lastScanTimeMs < 200L) return
         lastScanTimeMs = now
 
         val rootNode = rootInActiveWindow ?: return
@@ -131,15 +134,16 @@ class FocusAccessibilityService : AccessibilityService() {
             return
         }
 
-        // 3. Tracking Mode: Increment on entering, on scroll, OR when video signature changes
+        // 3. Tracking Mode: Increment accurately on enter, creator/title change, or swipe
         val justEntered = !currentlyInShortFeed
         currentlyInShortFeed = true
 
         val signatureChanged = detection.signature.isNotEmpty() &&
+            lastVideoSignature.isNotEmpty() &&
             detection.signature != lastVideoSignature
 
         val shouldIncrement = justEntered ||
-            (signatureChanged && now - lastCountTimeMs > 1100L) ||
+            (signatureChanged && now - lastCountTimeMs > 900L) ||
             (isScrollEvent && now - lastCountTimeMs > 1500L)
 
         if (shouldIncrement) {
@@ -163,6 +167,8 @@ class FocusAccessibilityService : AccessibilityService() {
                     accentColorHex = if (isYouTube) "#FF3B30" else "#D946EF"
                 )
             }
+        } else if (detection.signature.isNotEmpty() && lastVideoSignature.isEmpty()) {
+            lastVideoSignature = detection.signature
         }
     }
 
@@ -172,19 +178,20 @@ class FocusAccessibilityService : AccessibilityService() {
     )
 
     private fun detectYouTubeShorts(root: AccessibilityNodeInfo): DetectionResult {
-        var foundShortsId = false
+        var foundPlayerId = false
         var shortsTabSelected = false
         var hasRemix = false
         var hasDislike = false
         var hasComments = false
         var hasSubscribe = false
+        var isHomeFeed = false
         var signatureBuilder = ""
 
         val queue = ArrayDeque<AccessibilityNodeInfo>()
         queue.add(root)
         var visited = 0
 
-        while (queue.isNotEmpty() && visited < 180) {
+        while (queue.isNotEmpty() && visited < 200) {
             val node = queue.removeFirst()
             visited++
 
@@ -192,10 +199,20 @@ class FocusAccessibilityService : AccessibilityService() {
             val desc = node.contentDescription?.toString() ?: ""
             val text = node.text?.toString() ?: ""
 
-            if (viewId.contains("reel_", ignoreCase = true) ||
-                viewId.contains("shorts_", ignoreCase = true)
+            // Strict full-screen Shorts player IDs (avoids false positives on Home feed Shorts shelf)
+            if (viewId.contains("reel_player_page_container", ignoreCase = true) ||
+                viewId.contains("reel_watch_fragment_root", ignoreCase = true) ||
+                viewId.contains("reel_recycler", ignoreCase = true) ||
+                viewId.contains("reel_progress_bar", ignoreCase = true) ||
+                viewId.contains("shorts_player_view", ignoreCase = true)
             ) {
-                foundShortsId = true
+                foundPlayerId = true
+            }
+
+            if ((desc.equals("Home", ignoreCase = true) || text.equals("Home", ignoreCase = true)) &&
+                node.isSelected
+            ) {
+                isHomeFeed = true
             }
 
             if ((desc.equals("Shorts", ignoreCase = true) || text.equals("Shorts", ignoreCase = true)) &&
@@ -217,7 +234,6 @@ class FocusAccessibilityService : AccessibilityService() {
                 hasSubscribe = true
             }
 
-            // Capture channel handle (@username) or title for video change detection
             if (signatureBuilder.length < 48) {
                 if (text.startsWith("@") && text.length > 2) {
                     signatureBuilder += text
@@ -231,16 +247,17 @@ class FocusAccessibilityService : AccessibilityService() {
             }
         }
 
-        val isShorts = foundShortsId ||
-            shortsTabSelected ||
-            (hasRemix && (hasDislike || hasComments || hasSubscribe))
+        val isShorts = foundPlayerId ||
+            (shortsTabSelected && !isHomeFeed) ||
+            (!isHomeFeed && hasRemix && (hasDislike || hasComments || hasSubscribe))
 
         return DetectionResult(isShorts, signatureBuilder)
     }
 
     private fun detectInstagramReels(root: AccessibilityNodeInfo): DetectionResult {
-        var foundReelsId = false
+        var foundReelsPlayerId = false
         var reelsTabSelected = false
+        var isHomeTabSelected = false
         var hasReelDesc = false
         var hasAudio = false
         var hasLike = false
@@ -251,7 +268,7 @@ class FocusAccessibilityService : AccessibilityService() {
         queue.add(root)
         var visited = 0
 
-        while (queue.isNotEmpty() && visited < 180) {
+        while (queue.isNotEmpty() && visited < 200) {
             val node = queue.removeFirst()
             visited++
 
@@ -259,10 +276,19 @@ class FocusAccessibilityService : AccessibilityService() {
             val desc = node.contentDescription?.toString() ?: ""
             val text = node.text?.toString() ?: ""
 
-            if (viewId.contains("clips_", ignoreCase = true) ||
+            if (viewId.contains("clips_viewer_view_pager", ignoreCase = true) ||
+                viewId.contains("clips_viewer_video_layout", ignoreCase = true) ||
+                viewId.contains("clips_video_container", ignoreCase = true) ||
+                viewId.contains("clips_swipe_refresh_container", ignoreCase = true) ||
                 viewId.contains("reel_viewer", ignoreCase = true)
             ) {
-                foundReelsId = true
+                foundReelsPlayerId = true
+            }
+
+            if ((desc.equals("Home", ignoreCase = true) || viewId.contains("feed_tab", ignoreCase = true)) &&
+                node.isSelected
+            ) {
+                isHomeTabSelected = true
             }
 
             if ((desc.equals("Reels", ignoreCase = true) || text.equals("Reels", ignoreCase = true)) &&
@@ -271,7 +297,7 @@ class FocusAccessibilityService : AccessibilityService() {
                 reelsTabSelected = true
             }
 
-            if (desc.contains("Reel by", ignoreCase = true) || desc.contains("Reels", ignoreCase = true)) {
+            if (desc.contains("Reel by", ignoreCase = true)) {
                 hasReelDesc = true
             }
             if (desc.contains("Audio", ignoreCase = true) || desc.contains("Original audio", ignoreCase = true)) {
@@ -297,10 +323,10 @@ class FocusAccessibilityService : AccessibilityService() {
             }
         }
 
-        val isReels = foundReelsId ||
-            reelsTabSelected ||
-            (hasReelDesc && (hasLike || hasComment)) ||
-            (hasAudio && hasLike && hasComment)
+        val isReels = foundReelsPlayerId ||
+            (reelsTabSelected && !isHomeTabSelected) ||
+            (!isHomeTabSelected && hasReelDesc && (hasLike || hasComment)) ||
+            (!isHomeTabSelected && hasAudio && hasLike && hasComment)
 
         return DetectionResult(isReels, signatureBuilder)
     }
