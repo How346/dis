@@ -11,13 +11,14 @@ data class DailyStat(
     val dayLabel: String,
     val shorts: Int,
     val reels: Int,
+    val scrollSeconds: Int,
     val blocked: Int,
     val focusMinutes: Int
 )
 
 class PrefsManager(context: Context) {
     private val prefs: SharedPreferences =
-        context.getSharedPreferences("focusguard_prefs_v5", Context.MODE_PRIVATE)
+        context.getSharedPreferences("focusguard_prefs_v6", Context.MODE_PRIVATE)
 
     private fun dateKey(offsetDays: Int = 0): String {
         val cal = Calendar.getInstance()
@@ -43,10 +44,13 @@ class PrefsManager(context: Context) {
         get() = prefs.getBoolean("dynamic_island_enabled", true)
         set(value) = prefs.edit().putBoolean("dynamic_island_enabled", value).apply()
 
-    // Vertical top offset in dp (0..64) so user can align Island cleanly with any camera cutout
     var islandTopOffsetDp: Int
         get() = prefs.getInt("island_top_offset_dp", 8)
         set(value) = prefs.edit().putInt("island_top_offset_dp", value.coerceIn(0, 64)).apply()
+
+    var mindfulNudgeInterval: Int
+        get() = prefs.getInt("mindful_nudge_interval", 10) // 0 = off, else every N videos
+        set(value) = prefs.edit().putInt("mindful_nudge_interval", value).apply()
 
     var dailyReelLimit: Int
         get() = prefs.getInt("daily_reel_limit", 20) // 0 = Unlimited
@@ -60,6 +64,11 @@ class PrefsManager(context: Context) {
         get() = prefs.getBoolean("auto_study_on_timer", true)
         set(value) = prefs.edit().putBoolean("auto_study_on_timer", value).apply()
 
+    var dailyFocusGoalMinutes: Int
+        get() = prefs.getInt("daily_focus_goal_min", 45)
+        set(value) = prefs.edit().putInt("daily_focus_goal_min", value.coerceIn(15, 240)).apply()
+
+    // Persisted Pomodoro timer
     var timerRunning: Boolean
         get() = prefs.getBoolean("timer_running", false)
         set(value) = prefs.edit().putBoolean("timer_running", value).apply()
@@ -104,6 +113,39 @@ class PrefsManager(context: Context) {
         }
     }
 
+    // Per-App Daily Time Limit (in minutes, 0 = no limit)
+    fun getAppDailyLimitMinutes(packageName: String): Int {
+        return prefs.getInt("app_limit_$packageName", 0)
+    }
+
+    fun setAppDailyLimitMinutes(packageName: String, minutes: Int) {
+        if (minutes <= 0) {
+            prefs.edit().remove("app_limit_$packageName").apply()
+        } else {
+            prefs.edit().putInt("app_limit_$packageName", minutes).apply()
+        }
+    }
+
+    fun getAllLimitedApps(): Map<String, Int> {
+        val result = mutableMapOf<String, Int>()
+        for ((k, v) in prefs.all) {
+            if (k.startsWith("app_limit_") && v is Int && v > 0) {
+                result[k.removePrefix("app_limit_")] = v
+            }
+        }
+        return result
+    }
+
+    // Temporary 2-minute snooze for daily-limit block screen
+    fun setAppSnoozeUntil(packageName: String, untilMs: Long) {
+        prefs.edit().putLong("app_snooze_$packageName", untilMs).apply()
+    }
+
+    fun isAppSnoozed(packageName: String): Boolean {
+        return System.currentTimeMillis() < prefs.getLong("app_snooze_$packageName", 0L)
+    }
+
+    // Counters
     fun getTodayShortsCount(): Int = prefs.getInt("shorts_${dateKey()}", 0)
 
     fun incrementShortsCount(): Int {
@@ -123,6 +165,16 @@ class PrefsManager(context: Context) {
     }
 
     fun getTodayTotalShortVideos(): Int = getTodayShortsCount() + getTodayReelsCount()
+
+    fun getTodayScrollSeconds(): Int = prefs.getInt("scroll_sec_${dateKey()}", 0)
+
+    fun addScrollSeconds(deltaSec: Int): Int {
+        if (deltaSec <= 0) return getTodayScrollSeconds()
+        val key = "scroll_sec_${dateKey()}"
+        val updated = prefs.getInt(key, 0) + deltaSec
+        prefs.edit().putInt(key, updated).apply()
+        return updated
+    }
 
     fun getBlockedAttemptsToday(): Int = prefs.getInt("blocked_${dateKey()}", 0)
 
@@ -145,6 +197,22 @@ class PrefsManager(context: Context) {
     }
 
     fun getCompletedSessionsToday(): Int = prefs.getInt("focus_sessions_${dateKey()}", 0)
+
+    fun getFocusStreakDays(): Int {
+        var streak = 0
+        val todayMin = getTotalFocusMinutesToday()
+        val startOffset = if (todayMin > 0) 0 else -1
+        for (i in 0 until 60) {
+            val k = dateKey(startOffset - i)
+            val mins = prefs.getInt("focus_min_$k", 0)
+            if (mins > 0) {
+                streak++
+            } else {
+                break
+            }
+        }
+        return streak
+    }
 
     fun calculateFocusScore(): Int {
         var score = 75
@@ -178,6 +246,7 @@ class PrefsManager(context: Context) {
                     dayLabel = if (offset == 0) "Today" else dayLabel(offset),
                     shorts = prefs.getInt("shorts_$k", 0),
                     reels = prefs.getInt("reels_$k", 0),
+                    scrollSeconds = prefs.getInt("scroll_sec_$k", 0),
                     blocked = prefs.getInt("blocked_$k", 0),
                     focusMinutes = prefs.getInt("focus_min_$k", 0)
                 )
@@ -191,6 +260,7 @@ class PrefsManager(context: Context) {
         prefs.edit()
             .putInt("shorts_$k", 0)
             .putInt("reels_$k", 0)
+            .putInt("scroll_sec_$k", 0)
             .putInt("blocked_$k", 0)
             .apply()
     }

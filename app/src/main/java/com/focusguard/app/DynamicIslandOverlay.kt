@@ -25,26 +25,26 @@ import android.widget.TextView
 
 class DynamicIslandOverlay(
     private val context: Context,
-    private val onExitFeedRequested: (() -> Unit)? = null
+    private val onExitFeedRequested: (() -> Unit)? = null,
+    private val onBlockNowRequested: (() -> Unit)? = null
 ) {
 
     private val windowManager = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
     private val mainHandler = Handler(Looper.getMainLooper())
     private val prefs = PrefsManager(context)
 
-    // Apple-style fluid spring/ease-out curve
     private val fluidEaseOut = PathInterpolator(0.22f, 1f, 0.36f, 1f)
     private val fluidEaseIn = PathInterpolator(0.4f, 0f, 1f, 1f)
 
     private var windowContainer: FrameLayout? = null
     private var pillCard: LinearLayout? = null
-    private var compactRow: LinearLayout? = null
     private var expandedPanel: LinearLayout? = null
 
     private var dotGlowView: View? = null
     private var dotCoreView: View? = null
     private var platformLabel: TextView? = null
     private var countNumberText: TextView? = null
+    private var timePillText: TextView? = null
     private var quotaRingView: MiniRingProgressView? = null
     private var expandedSubtitle: TextView? = null
 
@@ -70,9 +70,14 @@ class DynamicIslandOverlay(
     }
 
     private fun computeYOffset(): Int {
-        // Position cleanly just below status bar / punch-hole + user configurable offset
         val extra = dp(prefs.islandTopOffsetDp)
         return (getStatusBarHeight() * 0.25f).toInt() + extra
+    }
+
+    private fun formatCompactDuration(totalSec: Int): String {
+        val m = totalSec / 60
+        val s = totalSec % 60
+        return if (m > 0) "${m}m ${s}s" else "${s}s"
     }
 
     fun showCounter(
@@ -80,6 +85,7 @@ class DynamicIslandOverlay(
         platformCount: Int,
         totalCount: Int,
         dailyLimit: Int,
+        todayScrollSeconds: Int,
         accentColorHex: String,
         animateIncrement: Boolean = true,
         autoHideAfterMs: Long = 0L
@@ -105,8 +111,8 @@ class DynamicIslandOverlay(
                 else -> Color.parseColor("#10B981")
             }
             val borderColor = when {
-                isDanger -> Color.parseColor("#99F43F5E")
-                isWarning -> Color.parseColor("#88F59E0B")
+                isDanger -> Color.parseColor("#B3F43F5E")
+                isWarning -> Color.parseColor("#99F59E0B")
                 else -> Color.parseColor("#38FFFFFF")
             }
 
@@ -114,7 +120,7 @@ class DynamicIslandOverlay(
             applyDotColors(accent)
 
             platformLabel?.text = platform
-            val countStr = if (dailyLimit > 0) "$platformCount  •  $totalCount/$dailyLimit" else "$platformCount watched"
+            val countStr = if (dailyLimit > 0) "$platformCount • $totalCount/$dailyLimit" else "$platformCount"
             countNumberText?.text = countStr
             countNumberText?.setTextColor(
                 when {
@@ -124,6 +130,9 @@ class DynamicIslandOverlay(
                 }
             )
 
+            timePillText?.visibility = View.VISIBLE
+            timePillText?.text = formatCompactDuration(todayScrollSeconds)
+
             quotaRingView?.visibility = if (dailyLimit > 0) View.VISIBLE else View.GONE
             if (dailyLimit > 0) {
                 quotaRingView?.setProgressAnimated(ratio, statusColor)
@@ -132,9 +141,9 @@ class DynamicIslandOverlay(
             expandedSubtitle?.text = if (dailyLimit > 0) {
                 val left = (dailyLimit - totalCount).coerceAtLeast(0)
                 if (left == 0) "Daily limit reached ($totalCount/$dailyLimit)"
-                else "$left left in today's quota  •  Total $totalCount"
+                else "$left left today  •  ${formatCompactDuration(todayScrollSeconds)} scrolling"
             } else {
-                "Today: $totalCount short videos watched"
+                "Today: $totalCount videos  •  ${formatCompactDuration(todayScrollSeconds)}"
             }
 
             attachOrPulse(animateIncrement)
@@ -142,6 +151,14 @@ class DynamicIslandOverlay(
             if (autoHideAfterMs > 0L) {
                 mainHandler.postDelayed(autoHideRunnable, autoHideAfterMs)
             }
+        }
+    }
+
+    fun updateLiveTimerOnly(todayScrollSeconds: Int) {
+        if (!isAddedToWindow || isHiding) return
+        mainHandler.post {
+            if (!isAddedToWindow || isHiding) return@post
+            timePillText?.text = formatCompactDuration(todayScrollSeconds)
         }
     }
 
@@ -157,6 +174,7 @@ class DynamicIslandOverlay(
 
             expandedPanel?.visibility = View.GONE
             quotaRingView?.visibility = View.GONE
+            timePillText?.visibility = View.GONE
 
             val accent = Color.parseColor(accentColorHex)
             applyPillSurface(accent)
@@ -187,7 +205,7 @@ class DynamicIslandOverlay(
                 .scaleX(0.76f)
                 .scaleY(0.72f)
                 .translationY(-dp(14).toFloat())
-                .setDuration(200L)
+                .setDuration(190L)
                 .setInterpolator(fluidEaseIn)
                 .withEndAction {
                     if (isHiding) {
@@ -218,19 +236,19 @@ class DynamicIslandOverlay(
             panel.alpha = 0f
             panel.animate()
                 .alpha(1f)
-                .setDuration(190L)
+                .setDuration(180L)
                 .setInterpolator(fluidEaseOut)
                 .start()
             pill.animate()
                 .scaleX(1.03f)
                 .scaleY(1.03f)
-                .setDuration(140L)
+                .setDuration(130L)
                 .setInterpolator(fluidEaseOut)
                 .withEndAction {
-                    pill.animate().scaleX(1f).scaleY(1f).setDuration(140L).start()
+                    pill.animate().scaleX(1f).scaleY(1f).setDuration(130L).start()
                 }
                 .start()
-            mainHandler.postDelayed(autoCollapseRunnable, 4200L)
+            mainHandler.postDelayed(autoCollapseRunnable, 4800L)
         } else {
             panel.animate()
                 .alpha(0f)
@@ -254,60 +272,79 @@ class DynamicIslandOverlay(
         val pill = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
-            setPadding(dp(14), dp(8), dp(14), dp(8))
+            setPadding(dp(13), dp(7), dp(13), dp(7))
             elevation = dp(14).toFloat()
             setOnClickListener {
                 setExpanded(!isExpanded)
             }
         }
 
-        // Top compact Dynamic Island row
         val row = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
 
-        // Pulsing dot inside small glow halo
+        // Glowing live status dot
         val dotHolder = FrameLayout(context).apply {
-            layoutParams = LinearLayout.LayoutParams(dp(16), dp(16)).apply {
-                marginEnd = dp(8)
+            layoutParams = LinearLayout.LayoutParams(dp(15), dp(15)).apply {
+                marginEnd = dp(7)
             }
         }
         val glow = View(context).apply {
-            layoutParams = FrameLayout.LayoutParams(dp(16), dp(16), Gravity.CENTER)
+            layoutParams = FrameLayout.LayoutParams(dp(15), dp(15), Gravity.CENTER)
         }
         val core = View(context).apply {
-            layoutParams = FrameLayout.LayoutParams(dp(8), dp(8), Gravity.CENTER)
+            layoutParams = FrameLayout.LayoutParams(dp(7), dp(7), Gravity.CENTER)
         }
         dotHolder.addView(glow)
         dotHolder.addView(core)
 
         val title = TextView(context).apply {
             setTextColor(Color.parseColor("#CBD5E1"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
             typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
             maxLines = 1
         }
 
         val divider = View(context).apply {
-            layoutParams = LinearLayout.LayoutParams(dp(1), dp(12)).apply {
-                marginStart = dp(9)
-                marginEnd = dp(9)
+            layoutParams = LinearLayout.LayoutParams(dp(1), dp(11)).apply {
+                marginStart = dp(8)
+                marginEnd = dp(8)
             }
             setBackgroundColor(Color.parseColor("#2A3448"))
         }
 
         val countText = TextView(context).apply {
             setTextColor(Color.WHITE)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
             typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
             fontFeatureSettings = "tnum"
             maxLines = 1
         }
 
+        val timeBadge = TextView(context).apply {
+            setTextColor(Color.parseColor("#94A3B8"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            fontFeatureSettings = "tnum"
+            setPadding(dp(7), dp(2), dp(7), dp(2))
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = dp(30).toFloat()
+                setColor(Color.parseColor("#161F30"))
+            }
+            maxLines = 1
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                marginStart = dp(8)
+            }
+        }
+
         val ring = MiniRingProgressView(context).apply {
-            layoutParams = LinearLayout.LayoutParams(dp(18), dp(18)).apply {
-                marginStart = dp(9)
+            layoutParams = LinearLayout.LayoutParams(dp(17), dp(17)).apply {
+                marginStart = dp(8)
             }
         }
 
@@ -315,9 +352,10 @@ class DynamicIslandOverlay(
         row.addView(title)
         row.addView(divider)
         row.addView(countText)
+        row.addView(timeBadge)
         row.addView(ring)
 
-        // Expanded Interactive Controls Panel (revealed smoothly on tap)
+        // Expanded Interactive Controls Panel
         val expanded = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
@@ -344,7 +382,20 @@ class DynamicIslandOverlay(
             hide()
         }
 
-        val openAppBtn = createPillButton("Dashboard", "#122620", "#34D399") {
+        val blockNowBtn = createPillButton("Block Now", "#3B270B", "#FCD34D") {
+            setExpanded(false)
+            onBlockNowRequested?.invoke()
+            hide()
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                marginStart = dp(7)
+            }
+        }
+
+        val openAppBtn = createPillButton("App", "#102820", "#34D399") {
             setExpanded(false)
             try {
                 val intent = Intent(context, MainActivity::class.java).apply {
@@ -352,18 +403,18 @@ class DynamicIslandOverlay(
                 }
                 context.startActivity(intent)
             } catch (_: Exception) {
-                isAddedToWindow = false
             }
         }.apply {
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply {
-                marginStart = dp(8)
+                marginStart = dp(7)
             }
         }
 
         btnRow.addView(exitBtn)
+        btnRow.addView(blockNowBtn)
         btnRow.addView(openAppBtn)
 
         expanded.addView(subText)
@@ -382,12 +433,12 @@ class DynamicIslandOverlay(
 
         windowContainer = container
         pillCard = pill
-        compactRow = row
         expandedPanel = expanded
         dotGlowView = glow
         dotCoreView = core
         platformLabel = title
         countNumberText = countText
+        timePillText = timeBadge
         quotaRingView = ring
         expandedSubtitle = subText
     }
@@ -396,9 +447,9 @@ class DynamicIslandOverlay(
         return TextView(context).apply {
             text = label
             setTextColor(Color.parseColor(textHex))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
             typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-            setPadding(dp(12), dp(5), dp(12), dp(5))
+            setPadding(dp(11), dp(5), dp(11), dp(5))
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = dp(40).toFloat()
@@ -419,7 +470,7 @@ class DynamicIslandOverlay(
     }
 
     private fun applyDotColors(color: Int) {
-        val glowColor = Color.argb(65, Color.red(color), Color.green(color), Color.blue(color))
+        val glowColor = Color.argb(70, Color.red(color), Color.green(color), Color.blue(color))
         dotGlowView?.background = GradientDrawable().apply {
             shape = GradientDrawable.OVAL
             setColor(glowColor)
@@ -466,14 +517,13 @@ class DynamicIslandOverlay(
                     .scaleX(1f)
                     .scaleY(1f)
                     .translationY(0f)
-                    .setDuration(280L)
+                    .setDuration(260L)
                     .setInterpolator(fluidEaseOut)
                     .start()
             } catch (_: Exception) {
                 isAddedToWindow = false
             }
         } else {
-            // Update vertical offset cleanly if user adjusted slider
             currentParams?.let { lp ->
                 if (lp.y != desiredY) {
                     lp.y = desiredY
@@ -487,29 +537,28 @@ class DynamicIslandOverlay(
             pill.alpha = 1f
             pill.translationY = 0f
             if (animateIncrement) {
-                // Smooth fluid Dynamic Island breath + number pop
                 pill.animate()
                     .scaleX(1.055f)
                     .scaleY(1.055f)
-                    .setDuration(110L)
+                    .setDuration(105L)
                     .setInterpolator(fluidEaseOut)
                     .withEndAction {
                         pill.animate()
                             .scaleX(1f)
                             .scaleY(1f)
-                            .setDuration(170L)
+                            .setDuration(165L)
                             .setInterpolator(fluidEaseOut)
                             .start()
                     }
                     .start()
 
                 countNumberText?.let { tv ->
-                    tv.alpha = 0.45f
+                    tv.alpha = 0.4f
                     tv.translationY = dp(4).toFloat()
                     tv.animate()
                         .alpha(1f)
                         .translationY(0f)
-                        .setDuration(180L)
+                        .setDuration(175L)
                         .setInterpolator(fluidEaseOut)
                         .start()
                 }
@@ -519,7 +568,6 @@ class DynamicIslandOverlay(
 
     private class MiniRingProgressView(context: Context) : View(context) {
         private var progress: Float = 0f
-        private var ringColor: Int = Color.parseColor("#10B981")
         private var animator: ValueAnimator? = null
 
         private val trackPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -530,18 +578,17 @@ class DynamicIslandOverlay(
 
         private val progressPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
-            color = ringColor
+            color = Color.parseColor("#10B981")
             strokeCap = Paint.Cap.ROUND
         }
 
         private val oval = RectF()
 
         fun setProgressAnimated(target: Float, color: Int) {
-            ringColor = color
             progressPaint.color = color
             animator?.cancel()
             animator = ValueAnimator.ofFloat(progress, target.coerceIn(0f, 1f)).apply {
-                duration = 280L
+                duration = 260L
                 addUpdateListener {
                     progress = it.animatedValue as Float
                     invalidate()
