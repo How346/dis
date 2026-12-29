@@ -110,7 +110,8 @@ class BlockScreenOverlay(
             }
 
             val quoteCard = TextView(context).apply {
-                text = ""${quotes[(System.currentTimeMillis() / 1000L % quotes.size).toInt()]}""
+                val quote = quotes[((System.currentTimeMillis() / 1000L) % quotes.size).toInt()]
+                text = "\u201C$quote\u201D"
                 setTextColor(Color.parseColor("#CBD5E1"))
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f)
                 gravity = Gravity.CENTER
