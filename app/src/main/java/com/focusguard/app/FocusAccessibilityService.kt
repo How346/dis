@@ -9,15 +9,13 @@ import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
 import java.util.ArrayDeque
+import java.util.Locale
 
 class FocusAccessibilityService : AccessibilityService() {
 
     companion object {
         @Volatile
         var isServiceRunning: Boolean = false
-
-        @Volatile
-        var activeFeedPlatform: String = "" // "", "Shorts", "Reels"
     }
 
     private lateinit var prefs: PrefsManager
@@ -31,9 +29,10 @@ class FocusAccessibilityService : AccessibilityService() {
     private var lastBlockTimeMs: Long = 0L
     private var lastExitFeedTimeMs: Long = 0L
     private var lastUsageRefreshMs: Long = 0L
+    private var lastYtFilterTimeMs: Long = 0L
     private var cachedUsageMap: Map<String, Int> = emptyMap()
 
-    // Scroll & Fingerprint state machine for 1-to-1 accuracy
+    // Scroll & Fingerprint state machine
     private var lastFullScreenScrollMs: Long = 0L
     private var scrollBurstDeltaY: Int = 0
     private var lastPagerIndex: Int = -1
@@ -54,7 +53,6 @@ class FocusAccessibilityService : AccessibilityService() {
         evaluateActiveWindow()
     }
 
-    // 1-second live scroll duration ticker while inside Shorts/Reels
     private val scrollTickerRunnable = object : Runnable {
         override fun run() {
             if (currentlyInShortFeed && !MainActivity.isForeground) {
@@ -78,9 +76,7 @@ class FocusAccessibilityService : AccessibilityService() {
         if (!::island.isInitialized) {
             island = DynamicIslandOverlay(
                 context = this,
-                onExitFeedRequested = {
-                    performGlobalAction(GLOBAL_ACTION_BACK)
-                },
+                onExitFeedRequested = { performGlobalAction(GLOBAL_ACTION_BACK) },
                 onBlockNowRequested = {
                     prefs.blockShortsReels = true
                     performGlobalAction(GLOBAL_ACTION_BACK)
@@ -97,7 +93,6 @@ class FocusAccessibilityService : AccessibilityService() {
     override fun onDestroy() {
         super.onDestroy()
         isServiceRunning = false
-        activeFeedPlatform = ""
         mainHandler.removeCallbacks(evaluateRunnable)
         mainHandler.removeCallbacks(scrollTickerRunnable)
         if (::island.isInitialized) island.hide()
@@ -111,8 +106,7 @@ class FocusAccessibilityService : AccessibilityService() {
 
         val pkg = event.packageName?.toString() ?: return
 
-        // CRITICAL FIX: Ignore our own Dynamic Island / Block Screen overlay events!
-        // Only treat com.focusguard.app as foreground when MainActivity is genuinely resumed.
+        // Ignore our own overlay window events; only hide when MainActivity is foreground
         if (pkg == this.packageName) {
             if (MainActivity.isForeground) {
                 exitShortFeedIfActive()
@@ -121,7 +115,6 @@ class FocusAccessibilityService : AccessibilityService() {
             return
         }
 
-        // Ignore transient system UI (status bar, volume slider, keyboard, launcher transitions)
         if (pkg == "com.android.systemui" ||
             pkg.contains("inputmethod", ignoreCase = true) ||
             pkg.contains("keyboard", ignoreCase = true)
@@ -132,24 +125,28 @@ class FocusAccessibilityService : AccessibilityService() {
         val now = System.currentTimeMillis()
         activeAppPackage = pkg
 
-        // 1. Strict Study Mode: show Mindful Block Shield on blocked apps
-        if (prefs.isStudyModeActive && prefs.blockedApps.contains(pkg)) {
+        // 1. Strict Study Mode OR Active Study Schedule
+        val activeSchedule = prefs.isAnyScheduleActiveNow()
+        val effectiveStrict = prefs.isStudyModeActive || activeSchedule != null
+        if (effectiveStrict && prefs.blockedApps.contains(pkg)) {
             exitShortFeedIfActive(hideIsland = true)
             if (now - lastBlockTimeMs > 1500L) {
                 lastBlockTimeMs = now
                 prefs.incrementBlockedAttempts()
-                val appLabel = getAppLabel(pkg)
+                val title = activeSchedule?.title ?: "Strict Study Mode"
                 blockScreen.show(
-                    appName = appLabel,
-                    title = "Strict Study Mode",
-                    subtitle = "App locked while studying",
-                    allowSnooze = false
+                    appName = getAppLabel(pkg),
+                    title = title,
+                    subtitle = "App locked during study session",
+                    badgeLabel = "STUDY SHIELD",
+                    accentHex = "#10B981",
+                    allowSecondaryAction = false
                 )
             }
             return
         }
 
-        // 2. Per-App Daily Time Limit Check (via UsageStatsManager, cached every 15s)
+        // 2. Per-App Daily Time Limit Check (cached every 15s)
         val appLimitMin = prefs.getAppDailyLimitMinutes(pkg)
         if (appLimitMin > 0 && !prefs.isAppSnoozed(pkg)) {
             if (now - lastUsageRefreshMs > 15000L) {
@@ -162,13 +159,15 @@ class FocusAccessibilityService : AccessibilityService() {
                 if (now - lastBlockTimeMs > 1800L) {
                     lastBlockTimeMs = now
                     prefs.incrementBlockedAttempts()
-                    val appLabel = getAppLabel(pkg)
                     blockScreen.show(
-                        appName = appLabel,
+                        appName = getAppLabel(pkg),
                         title = "Daily Limit Reached",
                         subtitle = "Used ${usedMin}m / ${appLimitMin}m today",
-                        allowSnooze = true,
-                        onSnooze2Min = {
+                        badgeLabel = "TIME LIMIT",
+                        accentHex = "#F59E0B",
+                        allowSecondaryAction = true,
+                        secondaryLabel = "Allow 2 min Break",
+                        onSecondaryAction = {
                             prefs.setAppSnoozeUntil(pkg, System.currentTimeMillis() + 120_000L)
                         }
                     )
@@ -177,10 +176,29 @@ class FocusAccessibilityService : AccessibilityService() {
             }
         }
 
-        // Dismiss block shield automatically if user navigated away to an allowed app or Home launcher
+        // 3. Regain-Style Mindful Breathing Pause (5s intentional delay)
+        if (prefs.mindfulPauseApps.contains(pkg) && !prefs.isMindfulPassActive(pkg)) {
+            exitShortFeedIfActive(hideIsland = true)
+            if (now - lastBlockTimeMs > 2200L) {
+                lastBlockTimeMs = now
+                blockScreen.showMindfulPause(
+                    appName = getAppLabel(pkg),
+                    onStayFocused = {
+                        prefs.incrementBlockedAttempts()
+                        performGlobalAction(GLOBAL_ACTION_HOME)
+                    },
+                    onContinueFor5Min = {
+                        prefs.setMindfulPassUntil(pkg, System.currentTimeMillis() + 5 * 60_000L)
+                    }
+                )
+            }
+            return
+        }
+
+        // Dismiss block shield if user moved to an allowed app/launcher
         blockScreen.dismiss()
 
-        // 3. Only track Shorts/Reels inside YouTube & Instagram
+        // 4. YouTube & Instagram Tracking + YouTube Study Filter
         val isYouTube = youtubePackages.contains(pkg)
         val isInstagram = instagramPackages.contains(pkg)
 
@@ -189,7 +207,7 @@ class FocusAccessibilityService : AccessibilityService() {
             return
         }
 
-        // 4. Track genuine vertical full-screen pager swipes
+        // Track full-screen vertical pager swipes
         if (event.eventType == AccessibilityEvent.TYPE_VIEW_SCROLLED) {
             val dm = resources.displayMetrics
             val source = event.source
@@ -213,9 +231,7 @@ class FocusAccessibilityService : AccessibilityService() {
             }
 
             if (isMainVerticalPager) {
-                if (now - lastFullScreenScrollMs > 900L) {
-                    scrollBurstDeltaY = 0
-                }
+                if (now - lastFullScreenScrollMs > 900L) scrollBurstDeltaY = 0
                 lastFullScreenScrollMs = now
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                     scrollBurstDeltaY += kotlin.math.abs(event.scrollDeltaY)
@@ -230,7 +246,6 @@ class FocusAccessibilityService : AccessibilityService() {
             }
         }
 
-        // Debounce evaluation so mid-swipe animation settles cleanly
         mainHandler.removeCallbacks(evaluateRunnable)
         val delayMs = when {
             !currentlyInShortFeed -> 140L
@@ -250,7 +265,6 @@ class FocusAccessibilityService : AccessibilityService() {
     }
 
     private fun findTargetAppRoot(targetPkg: String): AccessibilityNodeInfo? {
-        // First look through interactive windows so our own overlay window NEVER masks YouTube/Instagram
         try {
             val allWindows = windows
             if (allWindows != null) {
@@ -285,12 +299,47 @@ class FocusAccessibilityService : AccessibilityService() {
         val screenH = dm.heightPixels
 
         val scan = if (isYouTube) {
-            scanYouTubeShorts(root, screenW, screenH)
+            scanYouTube(root, screenW, screenH)
         } else {
             scanInstagramReels(root, screenW, screenH)
         }
 
-        // Pause counting while user scrolls Comments / Share bottom sheet on top of a Short/Reel
+        // Native YouTube Only-For-Study Filter (when watching regular YouTube videos)
+        if (isYouTube && prefs.youtubeStudyMode && !scan.isShortFeed && scan.isRegularWatchPage) {
+            exitShortFeedIfActive()
+            val now = System.currentTimeMillis()
+            if (!prefs.isYoutubeTempPassActive() &&
+                scan.watchTitle.length >= 6 &&
+                now - lastYtFilterTimeMs > 2200L
+            ) {
+                val lowerTitle = scan.watchTitle.lowercase(Locale.US)
+                val studyKeywords = prefs.getAllStudyKeywords()
+                val matchesStudy = studyKeywords.any { lowerTitle.contains(it) }
+                val matchesDistraction = PrefsManager.DISTRACTION_KEYWORDS.any { lowerTitle.contains(it) }
+
+                if (matchesDistraction || !matchesStudy) {
+                    lastYtFilterTimeMs = now
+                    prefs.incrementBlockedAttempts()
+                    blockScreen.show(
+                        appName = "YouTube Study Mode",
+                        title = "Non-Study Video Blocked",
+                        subtitle = scan.watchTitle.take(44),
+                        badgeLabel = "STUDY ONLY FILTER",
+                        accentHex = "#6366F1",
+                        allowSecondaryAction = true,
+                        secondaryLabel = "It's Study Related (Allow 5m)",
+                        onPrimaryAction = {
+                            performGlobalAction(GLOBAL_ACTION_BACK)
+                        },
+                        onSecondaryAction = {
+                            prefs.setYoutubeVideoTempPass(System.currentTimeMillis() + 5 * 60_000L)
+                        }
+                    )
+                }
+            }
+            return
+        }
+
         if (scan.isOverlaySheetOpen && currentlyInShortFeed) {
             pendingPagerAdvance = false
             scrollBurstDeltaY = 0
@@ -306,7 +355,10 @@ class FocusAccessibilityService : AccessibilityService() {
         val limit = prefs.dailyReelLimit
         val totalWatched = prefs.getTodayTotalShortVideos()
         val limitExceeded = limit > 0 && totalWatched >= limit && prefs.autoBlockAtLimit
-        val shouldBlock = prefs.blockShortsReels || prefs.isStudyModeActive || limitExceeded
+        val shouldBlock = prefs.blockShortsReels ||
+            prefs.isEffectiveStudyModeActive() ||
+            (isYouTube && prefs.youtubeStudyMode) ||
+            limitExceeded
 
         if (shouldBlock) {
             exitShortFeedIfActive(hideIsland = false)
@@ -316,9 +368,10 @@ class FocusAccessibilityService : AccessibilityService() {
                 performGlobalAction(GLOBAL_ACTION_BACK)
                 if (prefs.dynamicIslandEnabled) {
                     val msg = when {
+                        isYouTube && prefs.youtubeStudyMode -> "Study Mode • Shorts Blocked"
                         limitExceeded -> "Limit Reached ($totalWatched/$limit)"
-                        isYouTube -> "Shorts Blocked • Focus"
-                        else -> "Reels Blocked • Focus"
+                        isYouTube -> "Shorts Blocked • Stay Focused"
+                        else -> "Reels Blocked • Stay Focused"
                     }
                     island.showAlert(msg, "#F43F5E", 2500L)
                 }
@@ -333,7 +386,6 @@ class FocusAccessibilityService : AccessibilityService() {
 
         if (justEntered) {
             currentlyInShortFeed = true
-            activeFeedPlatform = platformName
             mainHandler.removeCallbacks(scrollTickerRunnable)
             mainHandler.postDelayed(scrollTickerRunnable, 1000L)
         }
@@ -371,11 +423,7 @@ class FocusAccessibilityService : AccessibilityService() {
                 lastCountedFingerprint = fp
                 rememberFingerprint(fp)
             }
-            val platformCount = if (isYouTube) {
-                prefs.incrementShortsCount()
-            } else {
-                prefs.incrementReelsCount()
-            }
+            val platformCount = if (isYouTube) prefs.incrementShortsCount() else prefs.incrementReelsCount()
             val updatedTotal = prefs.getTodayTotalShortVideos()
             val scrollSec = prefs.getTodayScrollSeconds()
 
@@ -417,7 +465,6 @@ class FocusAccessibilityService : AccessibilityService() {
                 lastCountedFingerprint = fp
                 rememberFingerprint(fp)
             }
-            // Guarantee Dynamic Island auto-appears immediately whenever entering Shorts/Reels
             if (justEntered && prefs.dynamicIslandEnabled) {
                 val platformCount = if (isYouTube) prefs.getTodayShortsCount() else prefs.getTodayReelsCount()
                 island.showCounter(
@@ -444,7 +491,6 @@ class FocusAccessibilityService : AccessibilityService() {
     private fun exitShortFeedIfActive(hideIsland: Boolean = true) {
         if (currentlyInShortFeed) {
             currentlyInShortFeed = false
-            activeFeedPlatform = ""
             lastExitFeedTimeMs = System.currentTimeMillis()
             lastPagerIndex = -1
             pendingPagerAdvance = false
@@ -459,7 +505,9 @@ class FocusAccessibilityService : AccessibilityService() {
     private data class ScanResult(
         val isShortFeed: Boolean,
         val isOverlaySheetOpen: Boolean,
-        val fingerprint: String
+        val fingerprint: String,
+        val isRegularWatchPage: Boolean = false,
+        val watchTitle: String = ""
     )
 
     private fun isCenterOnScreen(rect: Rect, screenW: Int, screenH: Int): Boolean {
@@ -474,7 +522,7 @@ class FocusAccessibilityService : AccessibilityService() {
         return rect.right < -20 || rect.left > screenW + 20 || rect.bottom < -20 || rect.top > screenH + 20
     }
 
-    private fun scanYouTubeShorts(root: AccessibilityNodeInfo, screenW: Int, screenH: Int): ScanResult {
+    private fun scanYouTube(root: AccessibilityNodeInfo, screenW: Int, screenH: Int): ScanResult {
         var foundPlayerId = false
         var shortsTabSelected = false
         var regularWatchPlayer = false
@@ -485,6 +533,7 @@ class FocusAccessibilityService : AccessibilityService() {
         var titleToken = ""
         var commentToken = ""
         var soundToken = ""
+        var watchTitleCandidate = ""
 
         val queue = ArrayDeque<AccessibilityNodeInfo>()
         queue.add(root)
@@ -496,10 +545,7 @@ class FocusAccessibilityService : AccessibilityService() {
             visited++
 
             node.getBoundsInScreen(rect)
-            // Skip entire preloaded off-screen ViewPager page subtrees for speed & accuracy
-            if (visited > 1 && isCompletelyOffScreen(rect, screenW, screenH)) {
-                continue
-            }
+            if (visited > 1 && isCompletelyOffScreen(rect, screenW, screenH)) continue
 
             val onScreen = node.isVisibleToUser && isCenterOnScreen(rect, screenW, screenH)
             val viewId = node.viewIdResourceName ?: ""
@@ -529,9 +575,23 @@ class FocusAccessibilityService : AccessibilityService() {
                 }
 
                 if (viewId.contains("watch_while_time_bar", ignoreCase = true) ||
-                    viewId.contains("next_gen_watch_layout", ignoreCase = true)
+                    viewId.contains("next_gen_watch_layout", ignoreCase = true) ||
+                    viewId.contains("player_view", ignoreCase = true) ||
+                    viewId.contains("watch_player", ignoreCase = true)
                 ) {
                     regularWatchPlayer = true
+                }
+
+                // Extract regular video title (sits just below the 16:9 top player, roughly 25%..50% screen height)
+                if (watchTitleCandidate.isEmpty() &&
+                    rect.top > screenH * 0.24f && rect.bottom < screenH * 0.50f &&
+                    text.length >= 10 &&
+                    !text.contains("views", ignoreCase = true) &&
+                    !text.equals("Subscribe", ignoreCase = true) &&
+                    !text.equals("Share", ignoreCase = true) &&
+                    !text.equals("Download", ignoreCase = true)
+                ) {
+                    watchTitleCandidate = text.take(80)
                 }
 
                 if (rect.top > screenH * 0.84f) {
@@ -540,7 +600,6 @@ class FocusAccessibilityService : AccessibilityService() {
                     }
                 }
 
-                // Spatial right-edge vertical action bar (distinctive to YouTube Shorts)
                 val onRightEdge = rect.left > screenW * 0.68f && rect.top > screenH * 0.20f && rect.bottom < screenH * 0.93f
                 if (onRightEdge) {
                     if (desc.contains("Dislike", ignoreCase = true) ||
@@ -561,7 +620,6 @@ class FocusAccessibilityService : AccessibilityService() {
                     }
                 }
 
-                // Lower-left visible creator handle & title
                 val inBottomLeft = rect.top > screenH * 0.52f && rect.bottom < screenH * 0.93f && rect.left < screenW * 0.80f
                 if (inBottomLeft) {
                     if (handleToken.isEmpty()) {
@@ -598,7 +656,13 @@ class FocusAccessibilityService : AccessibilityService() {
             .filter { it.isNotEmpty() }
             .joinToString("|")
 
-        return ScanResult(isShorts, isOverlaySheet, fp)
+        return ScanResult(
+            isShortFeed = isShorts,
+            isOverlaySheetOpen = isOverlaySheet,
+            fingerprint = fp,
+            isRegularWatchPage = regularWatchPlayer && !isShorts,
+            watchTitle = watchTitleCandidate
+        )
     }
 
     private fun scanInstagramReels(root: AccessibilityNodeInfo, screenW: Int, screenH: Int): ScanResult {
@@ -622,9 +686,7 @@ class FocusAccessibilityService : AccessibilityService() {
             visited++
 
             node.getBoundsInScreen(rect)
-            if (visited > 1 && isCompletelyOffScreen(rect, screenW, screenH)) {
-                continue
-            }
+            if (visited > 1 && isCompletelyOffScreen(rect, screenW, screenH)) continue
 
             val onScreen = node.isVisibleToUser && isCenterOnScreen(rect, screenW, screenH)
             val viewId = node.viewIdResourceName ?: ""
@@ -658,7 +720,6 @@ class FocusAccessibilityService : AccessibilityService() {
                     }
                 }
 
-                // Vertical right-edge stack (unique to Reels, never on Home feed posts)
                 val onRightEdge = rect.left > screenW * 0.68f && rect.top > screenH * 0.25f && rect.bottom < screenH * 0.93f
                 if (onRightEdge) {
                     if (desc.equals("Like", ignoreCase = true) ||
@@ -676,7 +737,6 @@ class FocusAccessibilityService : AccessibilityService() {
                     }
                 }
 
-                // Lower-left visible Reel metadata
                 val inLowerArea = rect.top > screenH * 0.52f && rect.bottom < screenH * 0.94f && rect.left < screenW * 0.82f
                 if (inLowerArea) {
                     if (authorToken.isEmpty()) {
@@ -718,7 +778,6 @@ class FocusAccessibilityService : AccessibilityService() {
 
     override fun onInterrupt() {
         isServiceRunning = false
-        activeFeedPlatform = ""
         mainHandler.removeCallbacks(evaluateRunnable)
         mainHandler.removeCallbacks(scrollTickerRunnable)
         if (::island.isInitialized) island.hide()

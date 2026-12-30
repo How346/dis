@@ -7,11 +7,6 @@ import android.os.Build
 import android.os.Process
 import java.util.Calendar
 
-data class AppUsageRecord(
-    val packageName: String,
-    val minutesToday: Int
-)
-
 object UsageStatsHelper {
 
     fun hasUsageStatsPermission(context: Context): Boolean {
@@ -58,14 +53,5 @@ object UsageStatsHelper {
         } catch (_: Exception) {
             emptyMap()
         }
-    }
-
-    fun getTopUsedAppsToday(context: Context, maxCount: Int = 5): List<AppUsageRecord> {
-        val map = getTodayUsageMinutesMap(context)
-        return map.entries
-            .filter { it.key != context.packageName && it.value > 0 }
-            .sortedByDescending { it.value }
-            .take(maxCount)
-            .map { AppUsageRecord(it.key, it.value) }
     }
 }

@@ -16,9 +16,45 @@ data class DailyStat(
     val focusMinutes: Int
 )
 
+data class StudySchedule(
+    val id: String,
+    val title: String,
+    val startHour: Int,
+    val startMin: Int,
+    val endHour: Int,
+    val endMin: Int,
+    val enabled: Boolean
+)
+
 class PrefsManager(context: Context) {
     private val prefs: SharedPreferences =
-        context.getSharedPreferences("focusguard_prefs_v6", Context.MODE_PRIVATE)
+        context.getSharedPreferences("focusguard_prefs_v7", Context.MODE_PRIVATE)
+
+    companion object {
+        val DEFAULT_STUDY_KEYWORDS = setOf(
+            "physics", "chemistry", "biology", "math", "maths", "mathematics",
+            "ncert", "neet", "jee", "lecture", "chapter", "one shot", "oneshot",
+            "revision", "derivation", "formula", "organic", "inorganic", "calculus",
+            "algebra", "trigonometry", "botany", "zoology", "genetics", "anatomy",
+            "coding", "programming", "python", "kotlin", "java", "c++", "algorithm",
+            "upsc", "ssc", "exam", "study", "tutorial", "course", "class 10",
+            "class 11", "class 12", "solution", "pyq", "mock test", "numerical",
+            "physics wallah", "pw", "unacademy", "vedantu", "khan academy", "aakash",
+            "allen", "apna college", "codewithharry", "history", "geography",
+            "economics", "english", "grammar", "science", "explained", "notes",
+            "concept", "learn", "education", "board exam", "cbse"
+        )
+
+        val DISTRACTION_KEYWORDS = setOf(
+            "prank", "roast", "vlog", "daily vlog", "comedy", "standup", "stand up",
+            "meme", "memes", "funny", "reaction", "gaming", "gameplay", "bgmi",
+            "free fire", "pubg", "gta", "minecraft", "trailer", "official trailer",
+            "full movie", "music video", "official video", "gossip", "controversy",
+            "challenge", "unboxing", "haul", "try not to laugh", "shorts", "reels"
+        )
+
+        val STUDY_SUBJECTS = listOf("Physics", "Chemistry", "Biology", "Maths", "Coding", "General")
+    }
 
     private fun dateKey(offsetDays: Int = 0): String {
         val cal = Calendar.getInstance()
@@ -32,6 +68,7 @@ class PrefsManager(context: Context) {
         return SimpleDateFormat("EEE", Locale.US).format(cal.time)
     }
 
+    // Core Protection Toggles
     var isStudyModeActive: Boolean
         get() = prefs.getBoolean("study_mode", false)
         set(value) = prefs.edit().putBoolean("study_mode", value).apply()
@@ -49,11 +86,11 @@ class PrefsManager(context: Context) {
         set(value) = prefs.edit().putInt("island_top_offset_dp", value.coerceIn(0, 64)).apply()
 
     var mindfulNudgeInterval: Int
-        get() = prefs.getInt("mindful_nudge_interval", 10) // 0 = off, else every N videos
+        get() = prefs.getInt("mindful_nudge_interval", 10)
         set(value) = prefs.edit().putInt("mindful_nudge_interval", value).apply()
 
     var dailyReelLimit: Int
-        get() = prefs.getInt("daily_reel_limit", 20) // 0 = Unlimited
+        get() = prefs.getInt("daily_reel_limit", 20)
         set(value) = prefs.edit().putInt("daily_reel_limit", value.coerceIn(0, 100)).apply()
 
     var autoBlockAtLimit: Boolean
@@ -65,10 +102,109 @@ class PrefsManager(context: Context) {
         set(value) = prefs.edit().putBoolean("auto_study_on_timer", value).apply()
 
     var dailyFocusGoalMinutes: Int
-        get() = prefs.getInt("daily_focus_goal_min", 45)
+        get() = prefs.getInt("daily_focus_goal_min", 60)
         set(value) = prefs.edit().putInt("daily_focus_goal_min", value.coerceIn(15, 240)).apply()
 
-    // Persisted Pomodoro timer
+    // YouTube Only For Study Settings
+    var youtubeStudyMode: Boolean
+        get() = prefs.getBoolean("yt_study_mode", false)
+        set(value) = prefs.edit().putBoolean("yt_study_mode", value).apply()
+
+    var studyTubeHideFeed: Boolean
+        get() = prefs.getBoolean("st_hide_feed", true)
+        set(value) = prefs.edit().putBoolean("st_hide_feed", value).apply()
+
+    var studyTubeHideComments: Boolean
+        get() = prefs.getBoolean("st_hide_comments", true)
+        set(value) = prefs.edit().putBoolean("st_hide_comments", value).apply()
+
+    var customStudyKeywords: Set<String>
+        get() = prefs.getStringSet("custom_study_keywords", emptySet())?.toSet() ?: emptySet()
+        set(value) = prefs.edit().putStringSet("custom_study_keywords", value.toSet()).apply()
+
+    fun addCustomStudyKeyword(keyword: String) {
+        val clean = keyword.trim().lowercase(Locale.US)
+        if (clean.length < 2) return
+        val updated = customStudyKeywords.toMutableSet()
+        updated.add(clean)
+        customStudyKeywords = updated
+    }
+
+    fun removeCustomStudyKeyword(keyword: String) {
+        val updated = customStudyKeywords.toMutableSet()
+        updated.remove(keyword)
+        customStudyKeywords = updated
+    }
+
+    fun getAllStudyKeywords(): Set<String> {
+        return DEFAULT_STUDY_KEYWORDS + customStudyKeywords
+    }
+
+    fun setYoutubeVideoTempPass(untilMs: Long) {
+        prefs.edit().putLong("yt_temp_pass_until", untilMs).apply()
+    }
+
+    fun isYoutubeTempPassActive(): Boolean {
+        return System.currentTimeMillis() < prefs.getLong("yt_temp_pass_until", 0L)
+    }
+
+    // Regain-style Mindful Pause Apps (5s breathing check before opening)
+    var mindfulPauseApps: Set<String>
+        get() = prefs.getStringSet("mindful_pause_apps", emptySet())?.toSet() ?: emptySet()
+        set(value) = prefs.edit().putStringSet("mindful_pause_apps", value.toSet()).apply()
+
+    fun setMindfulPassUntil(packageName: String, untilMs: Long) {
+        prefs.edit().putLong("mindful_pass_$packageName", untilMs).apply()
+    }
+
+    fun isMindfulPassActive(packageName: String): Boolean {
+        return System.currentTimeMillis() < prefs.getLong("mindful_pass_$packageName", 0L)
+    }
+
+    // Study Schedules (Morning / Evening / Sleep)
+    var morningScheduleEnabled: Boolean
+        get() = prefs.getBoolean("sched_morning", false)
+        set(value) = prefs.edit().putBoolean("sched_morning", value).apply()
+
+    var eveningScheduleEnabled: Boolean
+        get() = prefs.getBoolean("sched_evening", false)
+        set(value) = prefs.edit().putBoolean("sched_evening", value).apply()
+
+    var sleepScheduleEnabled: Boolean
+        get() = prefs.getBoolean("sched_sleep", false)
+        set(value) = prefs.edit().putBoolean("sched_sleep", value).apply()
+
+    fun getStudySchedules(): List<StudySchedule> {
+        return listOf(
+            StudySchedule("morning", "Morning Deep Study", 6, 0, 9, 0, morningScheduleEnabled),
+            StudySchedule("evening", "Evening Study Block", 17, 0, 21, 0, eveningScheduleEnabled),
+            StudySchedule("sleep", "Bedtime Sleep Shield", 23, 0, 6, 0, sleepScheduleEnabled)
+        )
+    }
+
+    fun isAnyScheduleActiveNow(): StudySchedule? {
+        val cal = Calendar.getInstance()
+        val nowMins = cal.get(Calendar.HOUR_OF_DAY) * 60 + cal.get(Calendar.MINUTE)
+        for (s in getStudySchedules()) {
+            if (!s.enabled) continue
+            val start = s.startHour * 60 + s.startMin
+            val end = s.endHour * 60 + s.endMin
+            val active = if (start < end) {
+                nowMins in start until end
+            } else {
+                // Overnight schedule (e.g. 23:00 to 06:00)
+                nowMins >= start || nowMins < end
+            }
+            if (active) return s
+        }
+        return null
+    }
+
+    fun isEffectiveStudyModeActive(): Boolean {
+        return isStudyModeActive || isAnyScheduleActiveNow() != null
+    }
+
+    // Focus Timer & Subject Tag Persistence
     var timerRunning: Boolean
         get() = prefs.getBoolean("timer_running", false)
         set(value) = prefs.edit().putBoolean("timer_running", value).apply()
@@ -85,6 +221,11 @@ class PrefsManager(context: Context) {
         get() = prefs.getInt("timer_paused_sec", 25 * 60)
         set(value) = prefs.edit().putInt("timer_paused_sec", value).apply()
 
+    var selectedSubject: String
+        get() = prefs.getString("selected_subject", "Physics") ?: "Physics"
+        set(value) = prefs.edit().putString("selected_subject", value).apply()
+
+    // Strict Blocked Apps
     var blockedAppsInitialized: Boolean
         get() = prefs.getBoolean("blocked_apps_init", false)
         set(value) = prefs.edit().putBoolean("blocked_apps_init", value).apply()
@@ -97,33 +238,31 @@ class PrefsManager(context: Context) {
         if (!blockedAppsInitialized) {
             val defaults = setOf(
                 "com.instagram.android",
-                "com.google.android.youtube",
                 "com.snapchat.android",
                 "com.facebook.katana",
                 "com.twitter.android",
                 "com.zhiliaoapp.musically"
             ).intersect(installedPackages)
             blockedApps = defaults
+            // Also enable Mindful Pause by default on Instagram if installed
+            if (installedPackages.contains("com.instagram.android")) {
+                mindfulPauseApps = setOf("com.instagram.android")
+            }
             blockedAppsInitialized = true
         } else {
             val cleaned = blockedApps.intersect(installedPackages)
-            if (cleaned.size != blockedApps.size) {
-                blockedApps = cleaned
-            }
+            if (cleaned.size != blockedApps.size) blockedApps = cleaned
+            val cleanedPause = mindfulPauseApps.intersect(installedPackages)
+            if (cleanedPause.size != mindfulPauseApps.size) mindfulPauseApps = cleanedPause
         }
     }
 
-    // Per-App Daily Time Limit (in minutes, 0 = no limit)
-    fun getAppDailyLimitMinutes(packageName: String): Int {
-        return prefs.getInt("app_limit_$packageName", 0)
-    }
+    // Per-App Daily Time Limits
+    fun getAppDailyLimitMinutes(packageName: String): Int = prefs.getInt("app_limit_$packageName", 0)
 
     fun setAppDailyLimitMinutes(packageName: String, minutes: Int) {
-        if (minutes <= 0) {
-            prefs.edit().remove("app_limit_$packageName").apply()
-        } else {
-            prefs.edit().putInt("app_limit_$packageName", minutes).apply()
-        }
+        if (minutes <= 0) prefs.edit().remove("app_limit_$packageName").apply()
+        else prefs.edit().putInt("app_limit_$packageName", minutes).apply()
     }
 
     fun getAllLimitedApps(): Map<String, Int> {
@@ -136,7 +275,6 @@ class PrefsManager(context: Context) {
         return result
     }
 
-    // Temporary 2-minute snooze for daily-limit block screen
     fun setAppSnoozeUntil(packageName: String, untilMs: Long) {
         prefs.edit().putLong("app_snooze_$packageName", untilMs).apply()
     }
@@ -145,7 +283,7 @@ class PrefsManager(context: Context) {
         return System.currentTimeMillis() < prefs.getLong("app_snooze_$packageName", 0L)
     }
 
-    // Counters
+    // Daily Counters
     fun getTodayShortsCount(): Int = prefs.getInt("shorts_${dateKey()}", 0)
 
     fun incrementShortsCount(): Int {
@@ -187,29 +325,36 @@ class PrefsManager(context: Context) {
 
     fun getTotalFocusMinutesToday(): Int = prefs.getInt("focus_min_${dateKey()}", 0)
 
-    fun addFocusMinutes(minutes: Int) {
-        val key = "focus_min_${dateKey()}"
-        val sessionsKey = "focus_sessions_${dateKey()}"
+    fun addFocusMinutes(minutes: Int, subject: String = selectedSubject) {
+        val k = dateKey()
+        val key = "focus_min_$k"
+        val sessionsKey = "focus_sessions_$k"
+        val subKey = "subject_min_${k}_$subject"
         prefs.edit()
             .putInt(key, prefs.getInt(key, 0) + minutes)
             .putInt(sessionsKey, prefs.getInt(sessionsKey, 0) + 1)
+            .putInt(subKey, prefs.getInt(subKey, 0) + minutes)
             .apply()
+    }
+
+    fun getTodaySubjectMinutes(): Map<String, Int> {
+        val k = dateKey()
+        val map = mutableMapOf<String, Int>()
+        for (sub in STUDY_SUBJECTS) {
+            val mins = prefs.getInt("subject_min_${k}_$sub", 0)
+            if (mins > 0) map[sub] = mins
+        }
+        return map
     }
 
     fun getCompletedSessionsToday(): Int = prefs.getInt("focus_sessions_${dateKey()}", 0)
 
     fun getFocusStreakDays(): Int {
         var streak = 0
-        val todayMin = getTotalFocusMinutesToday()
-        val startOffset = if (todayMin > 0) 0 else -1
+        val startOffset = if (getTotalFocusMinutesToday() > 0) 0 else -1
         for (i in 0 until 60) {
             val k = dateKey(startOffset - i)
-            val mins = prefs.getInt("focus_min_$k", 0)
-            if (mins > 0) {
-                streak++
-            } else {
-                break
-            }
+            if (prefs.getInt("focus_min_$k", 0) > 0) streak++ else break
         }
         return streak
     }

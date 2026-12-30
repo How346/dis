@@ -1,5 +1,5 @@
 <resources>
     <string name="app_name">FocusGuard</string>
     <string name="accessibility_service_label">FocusGuard Blocker &amp; Island</string>
-    <string name="accessibility_service_description">Blocks distracting apps during Study Mode or Daily Limits, accurately tracks YouTube Shorts &amp; Instagram Reels, and shows a live Dynamic Island.</string>
+    <string name="accessibility_service_description">Regain-style study companion: YouTube Study Filter, Mindful Pause, Study Schedules, Shorts/Reels counter, and live Dynamic Island.</string>
 </resources>

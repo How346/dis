@@ -284,7 +284,6 @@ class DynamicIslandOverlay(
             gravity = Gravity.CENTER_VERTICAL
         }
 
-        // Glowing live status dot
         val dotHolder = FrameLayout(context).apply {
             layoutParams = LinearLayout.LayoutParams(dp(15), dp(15)).apply {
                 marginEnd = dp(7)
@@ -355,7 +354,6 @@ class DynamicIslandOverlay(
         row.addView(timeBadge)
         row.addView(ring)
 
-        // Expanded Interactive Controls Panel
         val expanded = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
